@@ -1,0 +1,74 @@
+# ==============================================================================
+# Unity generated directories & files
+# ==============================================================================
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+/[Rr]ecordings/
+Assets/AssetStoreTools*
+Assets/AddressableAssetsData/*/*.bin*
+Assets/StreamingAssets/aa.meta
+Assets/StreamingAssets/aa/*
+
+# IDE / C# project files
+*.csproj
+*.unityproj
+*.sln
+*.slnx
+*.suo
+*.tmp
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+.vs/
+.vscode/
+.idea/
+.vsconfig
+
+# Unity crash & build artifacts
+sysinfo.txt
+*.apk
+*.aab
+*.unitypackage
+*.app
+crashlytics-build.properties
+
+# ==============================================================================
+# Local machine / CLI / AI agent tooling (never commit to open-source repo)
+# ==============================================================================
+.dsh/
+.pico-cli/
+.pico-env.json
+performance-check/
+AGENTS.md
+PICO-UNITY-AGENTIC-TOOLS.AGENTS.md
+*.log
+
+# ==============================================================================
+# Large model weights & redistributable native runtime binaries
+# (Users download/export weights & CUDA/cuDNN/ORT DLLs locally; see README.md)
+# ==============================================================================
+NativePlugins/RTX/build/
+Assets/FoveatedVideoSR/Plugins/x86_64/*.dll
+Assets/FoveatedVideoSR/Plugins/x86_64/*.dll.meta
+Assets/FoveatedVideoSR/SourceOnnx/
+Assets/FoveatedVideoSR/SourceOnnx.meta
+Assets/FoveatedVideoSR/Resources/Models/*.sentis
+Assets/FoveatedVideoSR/Resources/Models/*.sentis.meta
+Assets/StreamingAssets/RTXModels/*.onnx
+Assets/StreamingAssets/RTXModels/*.onnx.meta
+Assets/StreamingAssets/NpuModels/*.tflite
+Assets/StreamingAssets/NpuModels/*.tflite.meta
+Assets/Plugins/Android/libs/**/*.so
+Assets/Plugins/Android/libs/**/*.so.meta
