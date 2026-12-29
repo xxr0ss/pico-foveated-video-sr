@@ -22,6 +22,16 @@ Download prebuilt Lite packages directly from [GitHub Releases](https://github.c
 
 ---
 
+## Visual Comparison (Showcase)
+
+![A/B Split Showcase](docs/images/showcase_split_ab.jpg)
+
+![3-Way Model Comparison](docs/images/showcase_3way_detail.jpg)
+
+> Generated from real ONNX inference (`4x-ClearRealityV1` & `RealPLKSR 192 + EASU 4×`) with the exact shader post-process (`EASU 2×`, `Structure-Tensor Optical Deconvolution`, `FP16 De-Band`) on simulated 4K VR180 ~24° FOV foveal patches (`192×192 → 768×768`; A/B hero `288×192 → 1152×768`). Source photo: [Photo by Anthony Tran on Unsplash](https://unsplash.com/photos/woman-in-black-knit-cap-sitting-on-brown-wooden-chair-VFRnW1ui5xc) (Unsplash License, exposure `+0.52 EV`).
+
+---
+
 ## Dual Execution Backends
 
 ### 1. Standalone Android NPU Backend (`Assets/Plugins/Android/PicoNpuSrBridge.java` + `NativePlugins/AndroidNPU/pico_npu_fast.c`)

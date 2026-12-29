@@ -22,6 +22,16 @@
 
 ---
 
+## 效果对比（Showcase）
+
+![A/B Split Showcase](docs/images/showcase_split_ab.jpg)
+
+![3-Way Model Comparison](docs/images/showcase_3way_detail.jpg)
+
+> 以上为基于真实 ONNX 模型推理（`4x-ClearRealityV1` 与 `RealPLKSR 192 + EASU 4×`）+ 同款 Shader 算法（`EASU 2×`、`Structure-Tensor Optical Deconvolution`、`FP16 De-Band`）生成的 **192×192 → 768×768**（A/B 图为 `288×192 → 1152×768`）等效 4K VR180 单眼约 `24° FOV` 注视区域对比。原图：[Photo by Anthony Tran on Unsplash](https://unsplash.com/photos/woman-in-black-knit-cap-sitting-on-brown-wooden-chair-VFRnW1ui5xc)（Unsplash License，曝光微调 `+0.52 EV`）。
+
+---
+
 ## 双端架构与核心特性
 
 ### 1. Android 一体机 NPU 后端（`Assets/Plugins/Android/PicoNpuSrBridge.java` + `NativePlugins/AndroidNPU/pico_npu_fast.c`）
