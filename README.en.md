@@ -24,11 +24,17 @@ Download prebuilt Lite packages directly from [GitHub Releases](https://github.c
 
 ## Visual Comparison (Showcase)
 
-![A/B Split Showcase](docs/images/showcase_split_ab.jpg)
+All four comparisons below use the **same compact square patch** (`192×192 → 768×768`, equivalent to a 4K VR180 `~24° FOV` foveal region), framing both portrait facial details and indoor furniture/objects (wooden window frame, white flowers, glass vase, knit sweater, and wooden table/chair).
 
-![3-Way Model Comparison](docs/images/showcase_3way_detail.jpg)
+![Square A/B Split Showcase](docs/images/showcase_01_split_ab.jpg)
 
-> Generated from real ONNX inference (`4x-ClearRealityV1` & `RealPLKSR 192 + EASU 4×`) with the exact shader post-process (`EASU 2×`, `Structure-Tensor Optical Deconvolution`, `FP16 De-Band`) on simulated 4K VR180 ~24° FOV foveal patches (`192×192 → 768×768`; A/B hero `288×192 → 1152×768`). Source photo: [Photo by Anthony Tran on Unsplash](https://unsplash.com/photos/woman-in-black-knit-cap-sitting-on-brown-wooden-chair-VFRnW1ui5xc) (Unsplash License, exposure `+0.52 EV`).
+![3-Way Full Square Patch Comparison](docs/images/showcase_02_3way_square.jpg)
+
+![3-Way Face & Window Edge Detail Zoom](docs/images/showcase_03_3way_zoom_face.jpg)
+
+![3-Way Indoor Furniture & Objects Detail Zoom](docs/images/showcase_04_3way_zoom_indoor.jpg)
+
+> Generated from real ONNX inference (`4x-ClearRealityV1` & `RealPLKSR 192 + EASU 4×`) with the exact shader post-process (`EASU 2×`, `Structure-Tensor Optical Deconvolution`, `FP16 De-Band`). Source photo: [Photo by Anthony Tran on Unsplash](https://unsplash.com/photos/woman-in-black-knit-cap-sitting-on-brown-wooden-chair-VFRnW1ui5xc) (Unsplash License, exposure `+0.52 EV`).
 
 ---
 

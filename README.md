@@ -24,11 +24,17 @@
 
 ## 效果对比（Showcase）
 
-![A/B Split Showcase](docs/images/showcase_split_ab.jpg)
+以下四张图为**同一块紧凑正方形局部区域**（`192×192 → 768×768`，等效 4K VR180 单眼约 `24° FOV` 注视区域），同时包含人物面部细节与室内家具/物品（木窗框、白色花束、玻璃瓶、针织毛衣与木桌椅）。
 
-![3-Way Model Comparison](docs/images/showcase_3way_detail.jpg)
+![Square A/B Split Showcase](docs/images/showcase_01_split_ab.jpg)
 
-> 以上为基于真实 ONNX 模型推理（`4x-ClearRealityV1` 与 `RealPLKSR 192 + EASU 4×`）+ 同款 Shader 算法（`EASU 2×`、`Structure-Tensor Optical Deconvolution`、`FP16 De-Band`）生成的 **192×192 → 768×768**（A/B 图为 `288×192 → 1152×768`）等效 4K VR180 单眼约 `24° FOV` 注视区域对比。原图：[Photo by Anthony Tran on Unsplash](https://unsplash.com/photos/woman-in-black-knit-cap-sitting-on-brown-wooden-chair-VFRnW1ui5xc)（Unsplash License，曝光微调 `+0.52 EV`）。
+![3-Way Full Square Patch Comparison](docs/images/showcase_02_3way_square.jpg)
+
+![3-Way Face & Window Edge Detail Zoom](docs/images/showcase_03_3way_zoom_face.jpg)
+
+![3-Way Indoor Furniture & Objects Detail Zoom](docs/images/showcase_04_3way_zoom_indoor.jpg)
+
+> 全部结果由真实 ONNX 模型推理（`4x-ClearRealityV1` 与 `RealPLKSR 192 + EASU 4×`）+ 同款 Shader 算法（`EASU 2×`、`Structure-Tensor Optical Deconvolution`、`FP16 De-Band`）生成。原图：[Photo by Anthony Tran on Unsplash](https://unsplash.com/photos/woman-in-black-knit-cap-sitting-on-brown-wooden-chair-VFRnW1ui5xc)（Unsplash License，曝光微调 `+0.52 EV`）。
 
 ---
 
