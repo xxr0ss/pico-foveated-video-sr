@@ -68,6 +68,11 @@ Assets/FoveatedVideoSR/Resources/Models/*.sentis
 Assets/FoveatedVideoSR/Resources/Models/*.sentis.meta
 Assets/StreamingAssets/RTXModels/*.onnx
 Assets/StreamingAssets/RTXModels/*.onnx.meta
+Assets/StreamingAssets/RTXModels/trt_cache/
+Assets/StreamingAssets/RTXModels/trt_cache.meta
+*.engine
+*.timing
+*.profile
 Assets/StreamingAssets/NpuModels/*.tflite
 Assets/StreamingAssets/NpuModels/*.tflite.meta
 Assets/Plugins/Android/libs/**/*.so

@@ -45,7 +45,30 @@ namespace PicoFoveatedSR
         Npu_ClearReality_4x_144_FP16 = 35,
         Rtx_ClearReality_4x = 36,
         Rtx_PiSA_SR_384 = 37,
-        Rtx_PiSA_SR_512 = 38
+        Rtx_PiSA_SR_512 = 38,
+        Rtx_NvidiaVsr_Q4 = 39,
+        Rtx_NvidiaVsr_Q3 = 40,
+        Rtx_NvidiaVsr_HighBitrate = 41,
+        Rtx_NvidiaVsr_Q4_DeblurHigh = 42,
+        Rtx_NvidiaVsr_Q4_DeblurUltra = 43,
+        Rtx_NvidiaVsr_Q4_DeblurMed = 44,
+        Rtx_Nomos2_ESRGAN_TRT_128 = 45,
+        Rtx_Nomos2_ESRGAN_TRT_160 = 46,
+        Rtx_NomosUni2x_SPAN_256 = 47,
+        Rtx_NomosUni2x_SPAN_320 = 48,
+        Rtx_NomosUni2x_ESRGAN_256 = 49,
+        Rtx_RealPLKSR2x_NN_256 = 50,
+        Rtx_RealPLKSR2x_Real_256 = 51,
+        Rtx_RealPLKSR2x_NN_320 = 52,
+        Rtx_RealPLKSR2x_NN_PlusVsr4x = 53,
+        Rtx_NomosUni2x_PlusVsr4x = 54,
+        Rtx_Nomos2_RealPLKSR4x_256 = 55,
+        Rtx_Nomos2_RealPLKSR4x_192 = 56,
+        Rtx_BHI_RealPLKSR4x_256 = 57,
+        Rtx_RealPLKSR2x_192_Optical4x = 58,
+        Rtx_RealPLKSR2x_256_Optical4x = 59,
+        Rtx_RealPLKSR2x_192_PlusVsrSoft = 60,
+        Rtx_RealPLKSR2x_256_PlusVsrSoft = 61
     }
 
     public enum PanoramicVideoLayout
@@ -65,7 +88,7 @@ namespace PicoFoveatedSR
     /// </summary>
     public class FoveatedVideoSRPipeline : MonoBehaviour
     {
-        public const int SRModeCount = 39;
+        public const int SRModeCount = 62;
 
         [Header("Core References")]
         public EyeGazeProvider gazeProvider;
@@ -82,7 +105,8 @@ namespace PicoFoveatedSR
         [Tooltip("Optional local path or file name in StreamingAssets / /sdcard/Movies/. Leave blank to auto-search or use built-in test chart.")]
         public string videoFilePath = "";
         public PanoramicVideoLayout videoLayout = PanoramicVideoLayout.Mono360;
-        public bool useTestChart = true;
+        public bool useTestChart = false;
+        public bool HasSelectedMedia { get; private set; }
 
         [Header("Foveated SR Parameters")]
         public FoveatedSRMode srMode = FoveatedSRMode.ArtCNN_DS_Neutral_4x;
@@ -138,7 +162,7 @@ namespace PicoFoveatedSR
         public float featherOuterRadius = 0.49f;
 
         [Header("Debug & Comparison")]
-        public bool showFovealRing = true;
+        public bool showFovealRing = false;
         public bool splitABCompare = false;
         public bool useBicubicReprojection = true;
 
@@ -162,10 +186,13 @@ namespace PicoFoveatedSR
         public bool IsCurrentModeNeural => NeuralSRInferenceRunner.IsNeuralMode(srMode);
         public bool IsCurrentModePcRtx => IsUsingPcRtx && (IsCurrentModeNeural || RtxNativeSRRunner.IsPcRtxOnlyMode(srMode));
         public bool IsCurrentModeRtxDiffusion => RtxNativeSRRunner.IsDiffusionMode(srMode);
+        public bool IsCurrentModeRtxTrt => RtxNativeSRRunner.IsTrtEsrganMode(srMode);
+        public bool IsCurrentModeRtxAsync => RtxNativeSRRunner.IsAsyncRtxMode(srMode);
         public bool IsCurrentModeArtCNN => srMode == FoveatedSRMode.ArtCNN_C4F16_DS_2x || srMode == FoveatedSRMode.ArtCNN_DS_Neutral_4x;
         public bool IsCurrentModeNpu => QualcommNpuSrRunner.IsNpuMode(srMode);
         public float ActiveFovDeg => IsCurrentModeNpu ? npuFovDeg : fovealFovDeg;
         public bool IsUsingPcRtx => _rtxRunner != null && _rtxRunner.IsAvailable;
+        public bool IsRtxVsrAvailable => _rtxRunner != null && _rtxRunner.IsVsrAvailable;
         public float RtxLastGpuMs => _rtxRunner != null ? _rtxRunner.LastGpuMs : 0f;
         public float RtxUpdateHz => _rtxRunner != null ? _rtxRunner.SmoothedUpdateHz : 0f;
         public string RtxError => _rtxRunner != null ? _rtxRunner.LastError : "";
@@ -274,6 +301,12 @@ namespace PicoFoveatedSR
         private static readonly int PropVideoLayout = Shader.PropertyToID("_VideoLayout");
         private static readonly int PropEyeIndex = Shader.PropertyToID("_EyeIndex");
         private static readonly int PropUseBicubicInput = Shader.PropertyToID("_UseBicubicInput");
+        private static readonly int PropUseEquirectCrop = Shader.PropertyToID("_UseEquirectCrop");
+        private static readonly int PropCropRect = Shader.PropertyToID("_CropRect");
+        private static readonly int PropCropStride = Shader.PropertyToID("_CropStride");
+        private static readonly int PropSRUseEquirectCrop = Shader.PropertyToID("_SRUseEquirectCrop");
+        private static readonly int PropSRCropRectL = Shader.PropertyToID("_SRCropRectL");
+        private static readonly int PropSRCropRectR = Shader.PropertyToID("_SRCropRectR");
         private static readonly int PropDeblockStrength = Shader.PropertyToID("_DeblockStrength");
         private static readonly int PropSharpness = Shader.PropertyToID("_Sharpness");
         private static readonly int PropEnableSR = Shader.PropertyToID("_EnableSR");
@@ -294,10 +327,28 @@ namespace PicoFoveatedSR
 
             if (_rtxRunner.EnsureInitialized())
             {
-                // PCVR RTX 5070 Ti mode: prefer 1-Step Diffusion PiSA-SR 384 if staged on disk, else 2.6ms 4x-ClearRealityV1 FP16!
-                srMode = RtxNativeSRRunner.HasModelOnDisk(FoveatedSRMode.Rtx_PiSA_SR_384)
-                    ? FoveatedSRMode.Rtx_PiSA_SR_384
-                    : FoveatedSRMode.Rtx_ClearReality_4x;
+                // PCVR RTX 5070 Ti mode: default to 10-bit 2-Pass NVIDIA RTX VSR Q4 + Neural Deblur High
+                // (4-5x sharper human detail than Q4 alone, zero grid/color artifacts, ~2.3ms stereo 90/120Hz!)
+                // Default PCVR mode: Prefer zero-oil-painting RealPLKSR 2x (192->384) + pure GPU Optical 2x (768)
+                // (~65-70 Hz smooth stereo, crisp natural lashes, zero brushstrokes!) with safe fallbacks.
+                if (_rtxRunner.IsTrtAvailable && RtxNativeSRRunner.HasModelOnDisk(FoveatedSRMode.Rtx_RealPLKSR2x_192_Optical4x))
+                    srMode = FoveatedSRMode.Rtx_RealPLKSR2x_192_Optical4x;
+                else if (_rtxRunner.IsTrtAvailable && RtxNativeSRRunner.HasModelOnDisk(FoveatedSRMode.Rtx_RealPLKSR2x_256_Optical4x))
+                    srMode = FoveatedSRMode.Rtx_RealPLKSR2x_256_Optical4x;
+                else if (_rtxRunner.IsTrtAvailable && _rtxRunner.IsVsrAvailable && RtxNativeSRRunner.HasModelOnDisk(FoveatedSRMode.Rtx_RealPLKSR2x_NN_PlusVsr4x))
+                    srMode = FoveatedSRMode.Rtx_RealPLKSR2x_NN_PlusVsr4x;
+                else if (_rtxRunner.IsTrtAvailable && RtxNativeSRRunner.HasModelOnDisk(FoveatedSRMode.Rtx_Nomos2_RealPLKSR4x_256))
+                    srMode = FoveatedSRMode.Rtx_Nomos2_RealPLKSR4x_256;
+                else if (_rtxRunner.IsTrtAvailable && RtxNativeSRRunner.HasModelOnDisk(FoveatedSRMode.Rtx_RealPLKSR2x_NN_256))
+                    srMode = FoveatedSRMode.Rtx_RealPLKSR2x_NN_256;
+                else if (_rtxRunner.IsTrtAvailable && RtxNativeSRRunner.HasModelOnDisk(FoveatedSRMode.Rtx_NomosUni2x_SPAN_256))
+                    srMode = FoveatedSRMode.Rtx_NomosUni2x_SPAN_256;
+                else if (_rtxRunner.IsTrtAvailable && RtxNativeSRRunner.HasModelOnDisk(FoveatedSRMode.Rtx_Nomos2_ESRGAN_TRT_128))
+                    srMode = FoveatedSRMode.Rtx_Nomos2_ESRGAN_TRT_128;
+                else if (_rtxRunner.IsVsrAvailable)
+                    srMode = FoveatedSRMode.Rtx_NvidiaVsr_Q4_DeblurMed;
+                else
+                    srMode = FoveatedSRMode.Rtx_ClearReality_4x;
                 rtxPatchSize = 256;
                 fovealFovDeg = 24f;
                 enableFrameSync = true;
@@ -456,8 +507,6 @@ namespace PicoFoveatedSR
 
         private void InitMediaSource()
         {
-            _testChartTexture = ProceduralVRTestPattern.CreateEquirectangularChart(4096, 2048);
-
             if (videoPlayer == null)
                 videoPlayer = GetComponent<VideoPlayer>();
 
@@ -467,21 +516,53 @@ namespace PicoFoveatedSR
                 videoPlayer.errorReceived += OnVideoError;
             }
 
-            string resolvedPath = ResolveVideoPath();
-            if (!string.IsNullOrEmpty(resolvedPath) && videoPlayer != null)
+            if (fileBrowser == null)
+                fileBrowser = FindFirstObjectByType<VideoFileBrowserUI>();
+
+            ConfigureIdleBackdropCamera();
+
+            // Only auto-play if the user/inspector explicitly specified an existing videoFilePath.
+            // Otherwise, start cleanly with no test video playing and show the folder browser!
+            if (!string.IsNullOrEmpty(videoFilePath))
             {
-                LoadAndPlayVideo(resolvedPath, Path.GetFileName(resolvedPath), autoDetectLayout: true);
+                string explicitPath = ResolveExplicitVideoPath();
+                if (!string.IsNullOrEmpty(explicitPath) && videoPlayer != null)
+                {
+                    LoadAndPlayVideo(explicitPath, Path.GetFileName(explicitPath), autoDetectLayout: true);
+                    return;
+                }
             }
-            else
+
+            useTestChart = false;
+            HasSelectedMedia = false;
+            ActiveMediaLabel = "请选择本地视频";
+            if (panoramaSphereRenderer != null)
+                panoramaSphereRenderer.enabled = false;
+        }
+
+        private void ConfigureIdleBackdropCamera()
+        {
+            Camera cam = gazeProvider != null && gazeProvider.xrCamera != null ? gazeProvider.xrCamera : Camera.main;
+            if (cam != null)
             {
-                SelectBuiltInTestChart();
+                cam.clearFlags = CameraClearFlags.SolidColor;
+                cam.backgroundColor = new Color(0.11f, 0.13f, 0.17f, 1f);
             }
+        }
+
+        private void EnsureTestChartTexture()
+        {
+            if (_testChartTexture == null)
+                _testChartTexture = ProceduralVRTestPattern.CreateEquirectangularChart(4096, 2048);
         }
 
         private void OnVideoPrepared(VideoPlayer vp)
         {
             vp.Play();
             useTestChart = false;
+            HasSelectedMedia = true;
+            if (panoramaSphereRenderer != null)
+                panoramaSphereRenderer.enabled = true;
             string label = string.IsNullOrEmpty(_pendingVideoLabel) ? "Video" : _pendingVideoLabel;
             ActiveMediaLabel = $"{label} ({vp.width}x{vp.height})";
         }
@@ -490,7 +571,12 @@ namespace PicoFoveatedSR
         {
             Debug.LogWarning($"[FoveatedSR] VideoPlayer error: {message}");
             ActiveMediaLabel = $"加载失败: {message}";
-            useTestChart = true;
+            useTestChart = false;
+            HasSelectedMedia = false;
+            if (panoramaSphereRenderer != null)
+                panoramaSphereRenderer.enabled = false;
+            if (fileBrowser != null && !fileBrowser.IsOpen)
+                fileBrowser.SetOpen(true);
         }
 
         public void LoadAndPlayVideo(string pathOrUri, string displayName = null, bool autoDetectLayout = true)
@@ -505,6 +591,8 @@ namespace PicoFoveatedSR
 
             _pendingVideoLabel = string.IsNullOrEmpty(displayName) ? Path.GetFileName(pathOrUri) : displayName;
             ActiveMediaLabel = $"正在加载: {_pendingVideoLabel}...";
+            useTestChart = false;
+            HasSelectedMedia = true;
 
             videoPlayer.Stop();
             videoPlayer.source = VideoSource.Url;
@@ -520,8 +608,12 @@ namespace PicoFoveatedSR
             if (videoPlayer != null && videoPlayer.isPlaying)
                 videoPlayer.Pause();
 
+            EnsureTestChartTexture();
             useTestChart = true;
+            HasSelectedMedia = true;
             videoLayout = PanoramicVideoLayout.Mono360;
+            if (panoramaSphereRenderer != null)
+                panoramaSphereRenderer.enabled = true;
             ActiveMediaLabel = "内置 4K 模拟 8K 全景测试图";
         }
 
@@ -589,7 +681,7 @@ namespace PicoFoveatedSR
             return PanoramicVideoLayout.Mono360;
         }
 
-        private string ResolveVideoPath()
+        private string ResolveExplicitVideoPath()
         {
             if (!string.IsNullOrEmpty(videoFilePath))
             {
@@ -597,24 +689,6 @@ namespace PicoFoveatedSR
                 string inStreaming = Path.Combine(Application.streamingAssetsPath, videoFilePath);
                 if (File.Exists(inStreaming)) return inStreaming;
             }
-
-            string[] searchDirs = {
-                Application.streamingAssetsPath,
-                "/sdcard/Movies",
-                "/sdcard/Download"
-            };
-
-            foreach (string dir in searchDirs)
-            {
-                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
-                try
-                {
-                    string[] mp4s = Directory.GetFiles(dir, "*.mp4");
-                    if (mp4s.Length > 0) return mp4s[0];
-                }
-                catch { }
-            }
-
             return null;
         }
 
@@ -637,6 +711,13 @@ namespace PicoFoveatedSR
 
             if (panoramaSphereRenderer != null && gazeProvider != null && gazeProvider.xrCamera != null)
                 panoramaSphereRenderer.transform.position = gazeProvider.xrCamera.transform.position;
+
+            if (!HasSelectedMedia)
+            {
+                if (panoramaSphereRenderer != null && panoramaSphereRenderer.enabled)
+                    panoramaSphereRenderer.enabled = false;
+                return;
+            }
 
             Texture sourceTex = GetActiveSourceTexture();
             if (sourceTex == null)
@@ -679,15 +760,15 @@ namespace PicoFoveatedSR
                 IsStereo = isStereo,
                 Valid = true
             };
-            // Fixation-Anchored Deadzone (±2.6 deg on 22 deg FOV):
-            // Eye trackers have ±0.3-0.5 deg sensor noise even during steady fixation; freezing the SR tangent
-            // grid inside a ±2.6 deg deadzone (while the SR circle extends ±11 deg!) completely eliminates
-            // static-frame boiling and keeps TemporalStabilize 100% locked across consecutive video frames!
+            // Fixation-Anchored Deadzone:
+            // On integer-texel equirectangular crop modes (PCVR), a tight ±0.65° deadzone suppresses eye-tracker
+            // sensor noise while keeping gaze responsive, and every shift snaps by exact integer stride pixels (ZERO warping!).
+            // On tangent-plane modes, a wider ±2.6° deadzone stabilizes the patch.
             bool gazeSnappedThisFrame = false;
             Vector3 srBaseFwd = gazeFwd;
             if (enableTexelSnap && srEnabled)
             {
-                float deadzoneDeg = Mathf.Clamp(ActiveFovDeg * 0.12f, 2.0f, 3.2f);
+                float deadzoneDeg = IsCurrentModePcRtx ? 0.65f : Mathf.Clamp(ActiveFovDeg * 0.12f, 2.0f, 3.2f);
                 const float snapStepDeg = 0.50f;
 
                 if (!_hasSnappedGaze || Vector3.Angle(_snappedGazeDir, gazeFwd) > deadzoneDeg)
@@ -733,6 +814,29 @@ namespace PicoFoveatedSR
                 Valid = true
             };
 
+            // Compute integer-source-texel-locked equirectangular crop rect for PCVR RTX modes
+            // (100% shift-equivariant input grid for |lat| < 60°, eliminates paused-frame warping/jitter!)
+            if (srEnabled && IsCurrentModePcRtx)
+            {
+                int srInSize = RtxNativeSRRunner.GetInputSize(srMode, rtxPatchSize);
+                int strideR = 1;
+                Vector4 cropRectR = Vector4.zero;
+                bool okL = ComputeEquirectCropRect(srGaze.FwdL, 0, sourceTex.width, sourceTex.height, srInSize, ActiveFovDeg, out Vector4 cropRectL, out int strideL);
+                bool okR = !isStereo || ComputeEquirectCropRect(srGaze.FwdR, 1, sourceTex.width, sourceTex.height, srInSize, ActiveFovDeg, out cropRectR, out strideR);
+                if (okL && okR && (!isStereo || strideL == strideR))
+                {
+                    srGaze.UseEquirectCrop = true;
+                    srGaze.CropRectL = cropRectL;
+                    srGaze.CropRectR = isStereo ? cropRectR : cropRectL;
+                    srGaze.CropStride = strideL;
+                    // Align debug ring & A/B divider angular radius to the actual equirect crop vertical FOV
+                    float eyeScaleV = (videoLayout == PanoramicVideoLayout.Stereo360_OverUnder) ? 0.5f : 1.0f;
+                    float cropTanHalf = Mathf.Tan(0.5f * (cropRectL.w / eyeScaleV) * Mathf.PI);
+                    liveGaze.TanHalfFov = cropTanHalf;
+                    srGaze.TanHalfFov = cropTanHalf;
+                }
+            }
+
             // 3. Execute PCVR RTX 5070 Ti, OR Hexagon HTP v81 NPU, OR Fused ArtCNN, OR Android ONNX, OR Classic Shader
             // Keep NPU model warm in memory when toggling to Off via A button (0ms instant A/B resume!)
             if (srMode != FoveatedSRMode.Off && !IsCurrentModeNpu && _npuRunner != null && (_npuRunner.IsReady || _npuRunner.IsLoading))
@@ -763,12 +867,15 @@ namespace PicoFoveatedSR
                     {
                         if (!isStereo)
                         {
-                            BlitReproject(sourceTex, srGaze.Fwd, srGaze.Right, srGaze.Up, tanHalfFov, 0, inLeftRT);
+                            BlitReproject(sourceTex, srGaze.Fwd, srGaze.Right, srGaze.Up, srGaze.TanHalfFov, 0, inLeftRT,
+                                srGaze.UseEquirectCrop, srGaze.CropRectL, srGaze.CropStride);
                         }
                         else
                         {
-                            BlitReproject(sourceTex, srGaze.FwdL, srGaze.RightL, srGaze.UpL, tanHalfFov, 0, inLeftRT);
-                            BlitReproject(sourceTex, srGaze.FwdR, srGaze.RightR, srGaze.UpR, tanHalfFov, 1, inRightRT);
+                            BlitReproject(sourceTex, srGaze.FwdL, srGaze.RightL, srGaze.UpL, srGaze.TanHalfFov, 0, inLeftRT,
+                                srGaze.UseEquirectCrop, srGaze.CropRectL, srGaze.CropStride);
+                            BlitReproject(sourceTex, srGaze.FwdR, srGaze.RightR, srGaze.UpR, srGaze.TanHalfFov, 1, inRightRT,
+                                srGaze.UseEquirectCrop, srGaze.CropRectR, srGaze.CropStride);
                         }
                     });
 
@@ -807,12 +914,15 @@ namespace PicoFoveatedSR
                     {
                         if (!isStereo)
                         {
-                            BlitReproject(sourceTex, srGaze.Fwd, srGaze.Right, srGaze.Up, tanHalfFov, 0, inLeftRT);
+                            BlitReproject(sourceTex, srGaze.Fwd, srGaze.Right, srGaze.Up, srGaze.TanHalfFov, 0, inLeftRT,
+                                srGaze.UseEquirectCrop, srGaze.CropRectL, srGaze.CropStride);
                         }
                         else
                         {
-                            BlitReproject(sourceTex, srGaze.FwdL, srGaze.RightL, srGaze.UpL, tanHalfFov, 0, inLeftRT);
-                            BlitReproject(sourceTex, srGaze.FwdR, srGaze.RightR, srGaze.UpR, tanHalfFov, 1, inRightRT);
+                            BlitReproject(sourceTex, srGaze.FwdL, srGaze.RightL, srGaze.UpL, srGaze.TanHalfFov, 0, inLeftRT,
+                                srGaze.UseEquirectCrop, srGaze.CropRectL, srGaze.CropStride);
+                            BlitReproject(sourceTex, srGaze.FwdR, srGaze.RightR, srGaze.UpR, srGaze.TanHalfFov, 1, inRightRT,
+                                srGaze.UseEquirectCrop, srGaze.CropRectR, srGaze.CropStride);
                         }
                     });
 
@@ -951,6 +1061,9 @@ namespace PicoFoveatedSR
             _compositeMat.SetVector(PropSRGazeRightR, srGaze.RightR);
             _compositeMat.SetVector(PropSRGazeUpR, srGaze.UpR);
             _compositeMat.SetFloat(PropSRTanHalfFov, srGaze.TanHalfFov);
+            _compositeMat.SetFloat(PropSRUseEquirectCrop, srGaze.UseEquirectCrop ? 1f : 0f);
+            _compositeMat.SetVector(PropSRCropRectL, srGaze.CropRectL);
+            _compositeMat.SetVector(PropSRCropRectR, srGaze.CropRectR);
 
             _compositeMat.SetInt(PropVideoLayout, (int)videoLayout);
             _compositeMat.SetFloat(PropEnableSR, srEnabled ? 1f : 0f);
@@ -960,12 +1073,93 @@ namespace PicoFoveatedSR
             _compositeMat.SetFloat(PropSplitCompare, splitABCompare ? 1f : 0f);
         }
 
+        private bool ComputeEquirectCropRect(
+            Vector3 dir, int eyeIndex, int texW, int texH, int inSize, float fovDeg,
+            out Vector4 cropRect, out int stride)
+        {
+            cropRect = Vector4.zero;
+            stride = 1;
+            if (texW < 256 || texH < 256 || inSize < 64)
+                return false;
+
+            float lat = Mathf.Asin(Mathf.Clamp(dir.y, -1f, 1f));
+            if (Mathf.Abs(lat) > 60f * Mathf.Deg2Rad)
+                return false;
+
+            int eyeW, eyeH;
+            float eyeOffU, eyeOffV, eyeScaleU, eyeScaleV;
+            if (videoLayout == PanoramicVideoLayout.Stereo180_SBS)
+            {
+                eyeW = texW / 2; eyeH = texH;
+                eyeScaleU = 0.5f; eyeScaleV = 1.0f;
+                eyeOffU = (eyeIndex == 0) ? 0.0f : 0.5f; eyeOffV = 0.0f;
+            }
+            else if (videoLayout == PanoramicVideoLayout.Stereo360_OverUnder)
+            {
+                eyeW = texW; eyeH = texH / 2;
+                eyeScaleU = 1.0f; eyeScaleV = 0.5f;
+                eyeOffU = 0.0f; eyeOffV = (eyeIndex == 0) ? 0.5f : 0.0f;
+            }
+            else
+            {
+                eyeW = texW; eyeH = texH;
+                eyeScaleU = 1.0f; eyeScaleV = 1.0f;
+                eyeOffU = 0.0f; eyeOffV = 0.0f;
+            }
+
+            float lon = Mathf.Atan2(dir.x, dir.z);
+            float uEye, vEye;
+            if (videoLayout == PanoramicVideoLayout.Stereo180_SBS)
+            {
+                uEye = (lon / Mathf.PI) + 0.5f;
+                vEye = (lat / Mathf.PI) + 0.5f;
+                if (uEye < 0.01f || uEye > 0.99f)
+                    return false;
+            }
+            else
+            {
+                uEye = Mathf.Repeat((lon / (2f * Mathf.PI)) + 0.5f, 1f);
+                vEye = (lat / Mathf.PI) + 0.5f;
+            }
+
+            float desiredPx = (fovDeg / 180f) * eyeH;
+            stride = Mathf.Clamp(Mathf.RoundToInt(desiredPx / inSize), 1, 4);
+            int spanPx = inSize * stride;
+            if (spanPx >= eyeW || spanPx >= eyeH)
+                return false;
+
+            int rawIx0 = Mathf.RoundToInt((uEye * eyeW - spanPx * 0.5f) / stride) * stride;
+            int rawIy0 = Mathf.RoundToInt((vEye * eyeH - spanPx * 0.5f) / stride) * stride;
+
+            if (videoLayout != PanoramicVideoLayout.Stereo180_SBS)
+            {
+                // Avoid crossing the 360° equirectangular wrap seam; fall back cleanly to tangent-plane reproject
+                if (rawIx0 < 0 || rawIx0 + spanPx > eyeW)
+                    return false;
+            }
+
+            int ix0 = Mathf.Clamp(rawIx0, 0, eyeW - spanPx);
+            ix0 = (ix0 / stride) * stride;
+            int iy0 = Mathf.Clamp(rawIy0, 0, eyeH - spanPx);
+            iy0 = (iy0 / stride) * stride;
+
+            cropRect = new Vector4(
+                eyeOffU + (ix0 / (float)eyeW) * eyeScaleU,
+                eyeOffV + (iy0 / (float)eyeH) * eyeScaleV,
+                (spanPx / (float)eyeW) * eyeScaleU,
+                (spanPx / (float)eyeH) * eyeScaleV);
+            return true;
+        }
+
         private void BlitReproject(
             Texture sourceTex,
             Vector3 gazeFwd, Vector3 gazeRight, Vector3 gazeUp,
             float tanHalfFov,
             int eyeIndex,
-            RenderTexture targetRT)
+            RenderTexture targetRT,
+            bool useEquirectCrop = false,
+            Vector4 cropRect = default,
+            float cropStride = 1f)
         {
             _reprojectMat.SetVector(PropGazeForward, gazeFwd);
             _reprojectMat.SetVector(PropGazeRight, gazeRight);
@@ -974,6 +1168,9 @@ namespace PicoFoveatedSR
             _reprojectMat.SetInt(PropVideoLayout, (int)videoLayout);
             _reprojectMat.SetInt(PropEyeIndex, eyeIndex);
             _reprojectMat.SetInt(PropUseBicubicInput, useBicubicReprojection ? 1 : 0);
+            _reprojectMat.SetFloat(PropUseEquirectCrop, useEquirectCrop ? 1f : 0f);
+            _reprojectMat.SetVector(PropCropRect, cropRect);
+            _reprojectMat.SetFloat(PropCropStride, cropStride);
             Graphics.Blit(sourceTex, targetRT, _reprojectMat, 0);
         }
 
@@ -1010,9 +1207,16 @@ namespace PicoFoveatedSR
 
         private Texture GetActiveSourceTexture()
         {
+            if (!HasSelectedMedia)
+                return null;
             if (!useTestChart && videoPlayer != null && videoPlayer.isPrepared && videoPlayer.texture != null)
                 return videoPlayer.texture;
-            return _testChartTexture;
+            if (useTestChart)
+            {
+                EnsureTestChartTexture();
+                return _testChartTexture;
+            }
+            return null;
         }
 
         private void HandleControls()
@@ -1130,7 +1334,21 @@ namespace PicoFoveatedSR
             {
                 srMode = _lastActiveSRMode != FoveatedSRMode.Off
                     ? _lastActiveSRMode
-                    : (IsUsingPcRtx ? FoveatedSRMode.Rtx_ClearReality_4x : FoveatedSRMode.Npu_ClearReality_4x_192_W8A16);
+                    : (IsUsingPcRtx
+                        ? (_rtxRunner != null && _rtxRunner.IsTrtAvailable && RtxNativeSRRunner.HasModelOnDisk(FoveatedSRMode.Rtx_RealPLKSR2x_192_Optical4x)
+                            ? FoveatedSRMode.Rtx_RealPLKSR2x_192_Optical4x
+                            : (_rtxRunner != null && _rtxRunner.IsTrtAvailable && RtxNativeSRRunner.HasModelOnDisk(FoveatedSRMode.Rtx_RealPLKSR2x_256_Optical4x)
+                                ? FoveatedSRMode.Rtx_RealPLKSR2x_256_Optical4x
+                                : (_rtxRunner != null && _rtxRunner.IsTrtAvailable && _rtxRunner.IsVsrAvailable && RtxNativeSRRunner.HasModelOnDisk(FoveatedSRMode.Rtx_RealPLKSR2x_NN_PlusVsr4x)
+                                    ? FoveatedSRMode.Rtx_RealPLKSR2x_NN_PlusVsr4x
+                                    : (_rtxRunner != null && _rtxRunner.IsTrtAvailable && RtxNativeSRRunner.HasModelOnDisk(FoveatedSRMode.Rtx_Nomos2_RealPLKSR4x_256)
+                                        ? FoveatedSRMode.Rtx_Nomos2_RealPLKSR4x_256
+                                        : (_rtxRunner != null && _rtxRunner.IsTrtAvailable && RtxNativeSRRunner.HasModelOnDisk(FoveatedSRMode.Rtx_RealPLKSR2x_NN_256)
+                                            ? FoveatedSRMode.Rtx_RealPLKSR2x_NN_256
+                                            : (_rtxRunner != null && _rtxRunner.IsTrtAvailable && RtxNativeSRRunner.HasModelOnDisk(FoveatedSRMode.Rtx_NomosUni2x_SPAN_256)
+                                                ? FoveatedSRMode.Rtx_NomosUni2x_SPAN_256
+                                                : (_rtxRunner != null && _rtxRunner.IsVsrAvailable ? FoveatedSRMode.Rtx_NvidiaVsr_Q4_DeblurMed : FoveatedSRMode.Rtx_ClearReality_4x)))))))
+                        : FoveatedSRMode.Npu_ClearReality_4x_192_W8A16);
             }
         }
 

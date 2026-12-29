@@ -47,6 +47,53 @@ namespace PicoFoveatedSR.Editor
                 string launcherGradle = Path.Combine(rootGradleDir, "launcher", "build.gradle");
                 InjectLauncherPackaging(launcherGradle);
             }
+
+            if (System.Environment.GetEnvironmentVariable("PICO_ANDROID_LITE_BUILD") == "1")
+            {
+                PruneAssetsForAndroidLite(Path.Combine(unityLibraryPath, "src", "main", "assets"));
+            }
+        }
+
+        private static void PruneAssetsForAndroidLite(string assetsDir)
+        {
+            if (!Directory.Exists(assetsDir)) return;
+
+            long savedBytes = 0;
+            int removedCount = 0;
+
+            string rtxDir = Path.Combine(assetsDir, "RTXModels");
+            if (Directory.Exists(rtxDir))
+            {
+                foreach (string f in Directory.GetFiles(rtxDir, "*", SearchOption.AllDirectories))
+                {
+                    try { savedBytes += new FileInfo(f).Length; removedCount++; } catch { }
+                }
+                Directory.Delete(rtxDir, true);
+                Debug.Log($"[FoveatedSR] Android Lite: removed assets/RTXModels/ ({removedCount} files)");
+            }
+
+            string npuDir = Path.Combine(assetsDir, "NpuModels");
+            int npuRemoved = 0;
+            int npuKept = 0;
+            if (Directory.Exists(npuDir))
+            {
+                foreach (string f in Directory.GetFiles(npuDir, "*.tflite"))
+                {
+                    string name = Path.GetFileName(f);
+                    if (!name.StartsWith("clearreality_4x_", System.StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { savedBytes += new FileInfo(f).Length; } catch { }
+                        File.Delete(f);
+                        npuRemoved++;
+                    }
+                    else
+                    {
+                        npuKept++;
+                    }
+                }
+            }
+
+            Debug.Log($"[FoveatedSR] Android Lite prune complete: kept {npuKept} clearreality_4x_*.tflite, removed {npuRemoved} NPU models + {removedCount} RTX files (saved ~{savedBytes / (1024f * 1024f):F1} MB).");
         }
 
         private static void InjectPermissionsManifest(string manifestPath)

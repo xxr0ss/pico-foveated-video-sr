@@ -100,32 +100,40 @@ namespace PicoFoveatedSR
     /// </summary>
     public static class SpatialUISkin
     {
-        // Refined PICO OS 6 / VisionOS Spatial Frosted Glass Palette
-        public static readonly Color GlassDockSurface   = new Color(0.065f, 0.082f, 0.118f, 0.84f);
-        public static readonly Color GlassDrawerSurface = new Color(0.055f, 0.072f, 0.108f, 0.90f);
-        public static readonly Color GlassChipSurface   = new Color(0.065f, 0.082f, 0.118f, 0.78f);
+        // Modern Apple visionOS / PICO OS 6 Luminous Liquid Frosted Glass Palette
+        // (Airy translucent platinum mist glass + pure white active pills with dark ink text — zero dated dark-navy/neon!)
+        public static readonly Color GlassDockSurface    = new Color(0.38f, 0.41f, 0.47f, 0.56f);
+        public static readonly Color GlassDrawerSurface  = new Color(0.32f, 0.35f, 0.41f, 0.66f);
+        public static readonly Color GlassSidebarSurface = new Color(0.20f, 0.22f, 0.27f, 0.44f);
+        public static readonly Color GlassChipSurface    = new Color(0.36f, 0.39f, 0.45f, 0.54f);
 
-        public static readonly Color PillIdle           = new Color(1.00f, 1.00f, 1.00f, 0.085f);
-        public static readonly Color PillHover          = new Color(1.00f, 1.00f, 1.00f, 0.22f);
-        public static readonly Color GhostIdle          = new Color(1.00f, 1.00f, 1.00f, 0.03f);
-        public static readonly Color GhostHover         = new Color(1.00f, 1.00f, 1.00f, 0.17f);
+        public static readonly Color PillIdle            = new Color(1.00f, 1.00f, 1.00f, 0.14f);
+        public static readonly Color PillHover           = new Color(1.00f, 1.00f, 1.00f, 0.28f);
+        public static readonly Color GhostIdle           = new Color(1.00f, 1.00f, 1.00f, 0.05f);
+        public static readonly Color GhostHover          = new Color(1.00f, 1.00f, 1.00f, 0.22f);
 
-        public static readonly Color ToggleOn           = new Color(0.18f, 0.72f, 0.98f, 0.34f);
-        public static readonly Color ToggleOnHover      = new Color(0.24f, 0.80f, 1.00f, 0.50f);
+        public static readonly Color ToggleOn            = new Color(0.98f, 0.99f, 1.00f, 0.92f);
+        public static readonly Color ToggleOnHover       = new Color(1.00f, 1.00f, 1.00f, 1.00f);
+        public static readonly Color ToggleOnText        = new Color(0.08f, 0.10f, 0.14f, 1.00f);
 
-        public static readonly Color PrimaryCta         = new Color(0.24f, 0.78f, 1.00f, 0.96f);
-        public static readonly Color PrimaryCtaHover    = new Color(0.42f, 0.88f, 1.00f, 1.00f);
-        public static readonly Color PrimaryCtaText     = new Color(0.03f, 0.07f, 0.12f, 1.00f);
+        public static readonly Color PrimaryCta          = new Color(1.00f, 1.00f, 1.00f, 0.95f);
+        public static readonly Color PrimaryCtaHover     = new Color(1.00f, 1.00f, 1.00f, 1.00f);
+        public static readonly Color PrimaryCtaText      = new Color(0.08f, 0.10f, 0.14f, 1.00f);
 
-        public static readonly Color DestructiveIdle    = new Color(0.95f, 0.34f, 0.36f, 0.20f);
-        public static readonly Color DestructiveHover   = new Color(0.95f, 0.38f, 0.40f, 0.38f);
+        public static readonly Color DestructiveIdle     = new Color(1.00f, 0.36f, 0.38f, 0.28f);
+        public static readonly Color DestructiveHover    = new Color(1.00f, 0.40f, 0.42f, 0.48f);
 
-        public static readonly Color TrackBg            = new Color(1.00f, 1.00f, 1.00f, 0.18f);
-        public static readonly Color TrackFill          = new Color(0.26f, 0.82f, 1.00f, 0.96f);
+        public static readonly Color TrackBg             = new Color(1.00f, 1.00f, 1.00f, 0.26f);
+        public static readonly Color TrackFill           = new Color(1.00f, 1.00f, 1.00f, 0.96f);
 
-        public static readonly Color TextPrimary        = new Color(0.97f, 0.98f, 1.00f, 0.98f);
-        public static readonly Color TextSecondary      = new Color(0.70f, 0.77f, 0.86f, 0.92f);
-        public static readonly Color TextAccent         = new Color(0.46f, 0.90f, 1.00f, 1.00f);
+        public static readonly Color TextPrimary         = new Color(1.00f, 1.00f, 1.00f, 0.98f);
+        public static readonly Color TextSecondary       = new Color(0.88f, 0.91f, 0.96f, 0.86f);
+        public static readonly Color TextAccent          = new Color(1.00f, 1.00f, 1.00f, 1.00f);
+
+        public static readonly Color BadgeFolderBg       = new Color(1.00f, 0.78f, 0.32f, 0.28f);
+        public static readonly Color BadgeVideoBg        = new Color(0.36f, 0.76f, 1.00f, 0.28f);
+        public static readonly Color BadgeDriveBg        = new Color(0.68f, 0.82f, 1.00f, 0.26f);
+        public static readonly Color BadgeTestBg         = new Color(0.34f, 0.88f, 0.66f, 0.28f);
 
         private static Material _sharedGlassMat;
         public static Material SharedGlassMaterial
@@ -158,10 +166,10 @@ namespace PicoFoveatedSR
                 AdditionalCanvasShaderChannels.TexCoord3;
         }
 
-        public static SpatialGlassRect AddGlassCard(GameObject obj, Color tint, float radiusPx = 30f, float borderPx = 1.5f, float rimAlpha = 0.26f)
+        public static SpatialGlassRect AddGlassCard(GameObject obj, Color tint, float radiusPx = 34f, float borderPx = 1.6f, float rimAlpha = 0.44f)
         {
             var g = ReplaceWithGlassRect(obj);
-            g.Configure(SpatialShapeKind.RoundedCard, tint, radiusPx, borderPx, rimAlpha, 0.12f);
+            g.Configure(SpatialShapeKind.RoundedCard, tint, radiusPx, borderPx, rimAlpha, 0.26f);
             return g;
         }
 
@@ -172,9 +180,9 @@ namespace PicoFoveatedSR
                 SpatialShapeKind.CapsulePill,
                 tint,
                 radiusPx: 999f, // Auto-clamped to height * 0.5 -> EXACT semicircle ends!
-                borderPx: bordered ? 1.3f : 0f,
-                rim: bordered ? 0.22f : 0f,
-                sheen: bordered ? 0.08f : 0f);
+                borderPx: bordered ? 1.35f : 0f,
+                rim: bordered ? 0.32f : 0f,
+                sheen: bordered ? 0.18f : 0f);
             return g;
         }
 
@@ -186,8 +194,8 @@ namespace PicoFoveatedSR
                 tint,
                 radiusPx: 999f,
                 borderPx: bordered ? 1.4f : 0f,
-                rim: bordered ? 0.28f : 0f,
-                sheen: 0.10f);
+                rim: bordered ? 0.38f : 0f,
+                sheen: 0.20f);
             return g;
         }
 

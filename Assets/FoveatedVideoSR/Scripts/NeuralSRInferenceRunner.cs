@@ -15,6 +15,10 @@ namespace PicoFoveatedSR
         public float TanHalfFov;
         public bool IsStereo;
         public bool Valid;
+        public bool UseEquirectCrop;
+        public Vector4 CropRectL; // (minU, minV, sizeU, sizeV) in full sourceTex UV space
+        public Vector4 CropRectR;
+        public float CropStride;  // exact integer source texels per SR input pixel
     }
 
     /// <summary>

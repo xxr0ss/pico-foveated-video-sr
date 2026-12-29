@@ -82,6 +82,11 @@ namespace PicoFoveatedSR
         private int _hoveredIdx = -1;
 
         private bool _placedOnce;
+        private bool _wasBrowserOpen;
+        private Vector3 _initialCamPos;
+        private Quaternion _initialCamRot;
+        private bool _sawRealXrPose;
+        private float _initialPlaceElapsed;
         private float _hudAlpha = 1f;
         private float _drawerAlpha = 0f;
         private float _lastInteractionTime;
@@ -138,10 +143,12 @@ namespace PicoFoveatedSR
             _buttons.Clear();
 
             bool isPcRtx = RtxNativeSRRunner.IsPcRtxSupportedPlatform();
+            bool isAndroidLite = !isPcRtx && QualcommNpuSrRunner.IsLiteAndroidBuild();
+            bool compactDrawer = isPcRtx || isAndroidLite;
 
             _rootRect = GetComponent<RectTransform>();
             if (_rootRect == null) _rootRect = gameObject.AddComponent<RectTransform>();
-            _rootRect.sizeDelta = new Vector2(1140f, isPcRtx ? 700f : 760f);
+            _rootRect.sizeDelta = new Vector2(1140f, compactDrawer ? 700f : 760f);
             _rootRect.localScale = Vector3.one * 0.00108f;
 
             _rootGroup = GetComponent<CanvasGroup>();
@@ -159,15 +166,24 @@ namespace PicoFoveatedSR
             _drawerRect.anchorMax = new Vector2(0.5f, 0f);
             _drawerRect.pivot = new Vector2(0.5f, 0f);
             _drawerRect.anchoredPosition = new Vector2(0f, 256f);
-            _drawerRect.sizeDelta = new Vector2(1080f, isPcRtx ? 408f : 470f);
+            _drawerRect.sizeDelta = new Vector2(1080f, compactDrawer ? 408f : 470f);
 
-            SpatialUISkin.AddGlassCard(drawerObj, SpatialUISkin.GlassDrawerSurface, radiusPx: 32f, borderPx: 1.6f, rimAlpha: 0.28f);
+            SpatialUISkin.AddGlassCard(drawerObj, SpatialUISkin.GlassDrawerSurface, radiusPx: 36f, borderPx: 1.6f, rimAlpha: 0.46f);
             _drawerGroup = drawerObj.AddComponent<CanvasGroup>();
+
+            bool isLitePackage = isPcRtx
+                && !RtxNativeSRRunner.HasModelOnDisk(FoveatedSRMode.Rtx_RealPLKSR2x_NN_256)
+                && !RtxNativeSRRunner.HasModelOnDisk(FoveatedSRMode.Rtx_Nomos2_RealPLKSR4x_192)
+                && (pipeline == null || !pipeline.IsRtxVsrAvailable);
 
             var drawerHeader = CreateText("DrawerTitle", drawerObj.transform, font, 23, TextAnchor.MiddleLeft,
                 isPcRtx
-                    ? "<b>PCVR RTX 5070 Ti 一步扩散 + FP16 超分</b>   <color=#94A8C0>零拷贝 D3D11↔CUDA · 异步双缓冲 90Hz 锁头 · 支持眼动追踪</color>"
-                    : "<b>Hexagon HTP v81 Turbo NPU</b>   <color=#94A8C0>校准 W8A8 (VTCM 满速) + ARM64 NEON 零拷贝 + 90Hz 硬件注视点</color>",
+                    ? (isLitePackage
+                        ? "<b>PCVR RTX · TensorRT 10 FP16</b>   <color=#E6ECF5>精简分享版 · RealPLKSR 192+EASU 4x &amp; 4x-ClearRealityV1</color>"
+                        : "<b>PCVR RTX 5070 Ti · TensorRT 10 FP16 + 10-bit RTX VSR</b>   <color=#E6ECF5>零橘皮人像 · 3槽帧同步防撕裂</color>")
+                    : (isAndroidLite
+                        ? "<b>PICO Space Pro · Hexagon HTP v81 NPU</b>   <color=#E6ECF5>精简分享版 · ClearRealityV1 4x 超分</color>"
+                        : "<b>Hexagon HTP v81 Turbo NPU</b>   <color=#E6ECF5>校准 W8A8 + ARM64 NEON 零拷贝 · 90Hz 眼动注视点</color>"),
                 SpatialUISkin.TextPrimary);
             var dhRt = drawerHeader.GetComponent<RectTransform>();
             dhRt.anchorMin = new Vector2(0f, 1f); dhRt.anchorMax = new Vector2(1f, 1f);
@@ -184,47 +200,82 @@ namespace PicoFoveatedSR
             float row2Y = -126f;
             if (isPcRtx)
             {
-                // PCVR Row 1 (STAR): 1-Step Diffusion PiSA-SR (CVPR 2025 + TAESD) + 2.6ms 4x-ClearRealityV1 FP16!
-                AddModelChip(drawerObj.transform, font, "PiSA-SR 384 (一步扩散 推荐)", 37, new Vector2(28f, row1Y), new Vector2(286f, 56f));
-                AddModelChip(drawerObj.transform, font, "PiSA-SR 512 (一步扩散 极致)", 38, new Vector2(324f, row1Y), new Vector2(276f, 56f));
-                AddModelChip(drawerObj.transform, font, "ClearRealityV1 (2.6ms 满帧)", 36, new Vector2(610f, row1Y), new Vector2(252f, 56f));
-                AddModelChip(drawerObj.transform, font, "SPAN FP16 (2.6ms)", 5, new Vector2(872f, row1Y), new Vector2(180f, 56f));
+                if (isLitePackage)
+                {
+                    // Lean Shareable Release: only RealPLKSR 192 + EASU 4x and 4x-ClearRealityV1 (+ OFF)
+                    AddModelChip(drawerObj.transform, font, "RealPLKSR 192+EASU 4x (推荐)", 58, new Vector2(28f, row1Y), new Vector2(380f, 58f));
+                    AddModelChip(drawerObj.transform, font, "4x-ClearRealityV1 (极速 0延迟)", 36, new Vector2(420f, row1Y), new Vector2(380f, 58f));
+                    AddModelChip(drawerObj.transform, font, "OFF (Raw)", 0, new Vector2(812f, row1Y), new Vector2(240f, 58f));
+                    CreateAnchoredLabel(drawerObj.transform, font,
+                        "提示：首次切换模型时 TensorRT 需为本机显卡编译缓存 (~20–50 秒，仅首次)，之后秒开。支持 RTX 20/30/40/50 系显卡。",
+                        new Vector2(28f, row2Y), new Vector2(1024f, 48f), 19, SpatialUISkin.TextSecondary, TextAnchor.MiddleLeft);
+                }
+                else
+                {
+                    // PCVR Dev Row 1 (STAR — Zero-Oil-Painting EASU 4x + Soft-VSR Lineup):
+                    //   1) RealPLKSR 192->384 + pure GPU EASU 2x + Structure-Tensor Deconv (768, ~70Hz smooth!)
+                    //   2) RealPLKSR 256->512 + pure GPU EASU 2x + Structure-Tensor Deconv (1024, crisp native skin!)
+                    //   3) RealPLKSR 192->384 + RTX VSR Q1 soft (768, smooth + clean lashes!)
+                    //   4) RealPLKSR 256->512 + RTX VSR Q1 soft (1024, balanced sharp!)
+                    AddModelChip(drawerObj.transform, font, "RealPLKSR 192+EASU 4x (推荐)", 58, new Vector2(28f, row1Y), new Vector2(262f, 56f));
+                    AddModelChip(drawerObj.transform, font, "RealPLKSR 256+EASU 4x (高清)", 59, new Vector2(300f, row1Y), new Vector2(250f, 56f));
+                    AddModelChip(drawerObj.transform, font, "RealPLKSR 192+VSR柔 (流畅)", 60, new Vector2(560f, row1Y), new Vector2(244f, 56f));
+                    AddModelChip(drawerObj.transform, font, "RealPLKSR 256+VSR柔 (1024)", 61, new Vector2(814f, row1Y), new Vector2(238f, 56f));
 
-                // PCVR Row 2: Other RTX FP16 models & Baselines for A/B comparison
-                AddModelChip(drawerObj.transform, font, "OFF (Raw)", 0, new Vector2(28f, row2Y), new Vector2(148f, 52f));
-                AddModelChip(drawerObj.transform, font, "UltraSharpV2", 7, new Vector2(186f, row2Y), new Vector2(194f, 52f));
-                AddModelChip(drawerObj.transform, font, "RealESRGAN_x4+", 8, new Vector2(390f, row2Y), new Vector2(214f, 52f));
-                AddModelChip(drawerObj.transform, font, "realesr-x4v3", 6, new Vector2(614f, row2Y), new Vector2(196f, 52f));
-                AddModelChip(drawerObj.transform, font, "ArtCNN-DS+N 4x", 4, new Vector2(820f, row2Y), new Vector2(232f, 52f));
+                    // PCVR Dev Row 2: Other 4x / 2x / RTX VSR presets & Baselines for A/B comparison
+                    AddModelChip(drawerObj.transform, font, "OFF (Raw)", 0, new Vector2(28f, row2Y), new Vector2(118f, 52f));
+                    AddModelChip(drawerObj.transform, font, "RealPLKSR+VSR Q4", 53, new Vector2(154f, row2Y), new Vector2(186f, 52f));
+                    AddModelChip(drawerObj.transform, font, "Nomos2x+VSR (0延迟)", 54, new Vector2(348f, row2Y), new Vector2(192f, 52f));
+                    AddModelChip(drawerObj.transform, font, "RealPLKSR 2x", 50, new Vector2(548f, row2Y), new Vector2(160f, 52f));
+                    AddModelChip(drawerObj.transform, font, "VSR Q4+丝滑", 44, new Vector2(716f, row2Y), new Vector2(156f, 52f));
+                    AddModelChip(drawerObj.transform, font, "4xRealPLKSR 192", 56, new Vector2(880f, row2Y), new Vector2(172f, 52f));
+                }
             }
             else
             {
-                // Standalone Android Row 1 (STAR): ClearRealityV1 Split-Concat PURE W8A8 (467KB INT8xINT8 + Zero-Halo MeanLock!)
-                CreateAnchoredLabel(drawerObj.transform, font, "ClearReal", new Vector2(28f, row1Y), new Vector2(96f, 58f), 18, SpatialUISkin.TextAccent);
-                AddModelChip(drawerObj.transform, font, "ClearReal W8A8 (192)", 31, new Vector2(128f, row1Y), new Vector2(228f, 58f));
-                AddModelChip(drawerObj.transform, font, "ClearReal W8A8 (160)", 32, new Vector2(364f, row1Y), new Vector2(228f, 58f));
-                AddModelChip(drawerObj.transform, font, "ClearReal W8A8 (144)", 33, new Vector2(600f, row1Y), new Vector2(224f, 58f));
-                AddModelChip(drawerObj.transform, font, "ClearReal FP16 (160)", 34, new Vector2(832f, row1Y), new Vector2(220f, 58f));
+                if (isAndroidLite)
+                {
+                    // Standalone Android Lite Shareable Build: ONLY ClearRealityV1 (W8A8 Split + FP16) + OFF
+                    CreateAnchoredLabel(drawerObj.transform, font, "极速 W8A8", new Vector2(28f, row1Y), new Vector2(104f, 58f), 18, SpatialUISkin.TextAccent);
+                    AddModelChip(drawerObj.transform, font, "ClearReal W8A8 (192)", 31, new Vector2(136f, row1Y), new Vector2(232f, 58f));
+                    AddModelChip(drawerObj.transform, font, "ClearReal W8A8 (160)", 32, new Vector2(376f, row1Y), new Vector2(232f, 58f));
+                    AddModelChip(drawerObj.transform, font, "ClearReal W8A8 (144)", 33, new Vector2(616f, row1Y), new Vector2(232f, 58f));
+                    AddModelChip(drawerObj.transform, font, "OFF (Raw)", 0, new Vector2(856f, row1Y), new Vector2(196f, 58f));
 
-                // Standalone Android Row 2: ClearReality FP16 + 4xLSDIR-C3 + OFF
-                CreateAnchoredLabel(drawerObj.transform, font, "高清 4x", new Vector2(28f, row2Y), new Vector2(96f, 50f), 18, SpatialUISkin.TextSecondary);
-                AddModelChip(drawerObj.transform, font, "ClearReal FP16 (192)", 29, new Vector2(128f, row2Y), new Vector2(204f, 50f));
-                AddModelChip(drawerObj.transform, font, "ClearReal FP16 (144)", 35, new Vector2(340f, row2Y), new Vector2(202f, 50f));
-                AddModelChip(drawerObj.transform, font, "4xLSDIR-C3 (224)", 27, new Vector2(550f, row2Y), new Vector2(188f, 50f));
-                AddModelChip(drawerObj.transform, font, "4xLSDIR-C3 (192)", 26, new Vector2(746f, row2Y), new Vector2(188f, 50f));
-                AddModelChip(drawerObj.transform, font, "OFF (Raw)", 0, new Vector2(942f, row2Y), new Vector2(110f, 50f));
+                    CreateAnchoredLabel(drawerObj.transform, font, "高清 FP16", new Vector2(28f, row2Y), new Vector2(104f, 54f), 18, SpatialUISkin.TextSecondary);
+                    AddModelChip(drawerObj.transform, font, "ClearReal FP16 (192)", 29, new Vector2(136f, row2Y), new Vector2(298f, 54f));
+                    AddModelChip(drawerObj.transform, font, "ClearReal FP16 (160)", 34, new Vector2(444f, row2Y), new Vector2(298f, 54f));
+                    AddModelChip(drawerObj.transform, font, "ClearReal FP16 (144)", 35, new Vector2(752f, row2Y), new Vector2(300f, 54f));
+                }
+                else
+                {
+                    // Standalone Android Row 1 (STAR): ClearRealityV1 Split-Concat PURE W8A8 (467KB INT8xINT8 + Zero-Halo MeanLock!)
+                    CreateAnchoredLabel(drawerObj.transform, font, "ClearReal", new Vector2(28f, row1Y), new Vector2(96f, 58f), 18, SpatialUISkin.TextAccent);
+                    AddModelChip(drawerObj.transform, font, "ClearReal W8A8 (192)", 31, new Vector2(128f, row1Y), new Vector2(228f, 58f));
+                    AddModelChip(drawerObj.transform, font, "ClearReal W8A8 (160)", 32, new Vector2(364f, row1Y), new Vector2(228f, 58f));
+                    AddModelChip(drawerObj.transform, font, "ClearReal W8A8 (144)", 33, new Vector2(600f, row1Y), new Vector2(224f, 58f));
+                    AddModelChip(drawerObj.transform, font, "ClearReal FP16 (160)", 34, new Vector2(832f, row1Y), new Vector2(220f, 58f));
 
-                // Standalone Android Row 3: Ultra-Fast 2x W8A8 & Reference
-                float row2bY = -186f;
-                CreateAnchoredLabel(drawerObj.transform, font, "极速 / 参考", new Vector2(28f, row2bY), new Vector2(104f, 48f), 18, SpatialUISkin.TextSecondary);
-                AddModelChip(drawerObj.transform, font, "2xCompact W8A8 (320)", 30, new Vector2(136f, row2bY), new Vector2(202f, 48f));
-                AddModelChip(drawerObj.transform, font, "2xCompact W8A8 (288)", 23, new Vector2(346f, row2bY), new Vector2(198f, 48f));
-                AddModelChip(drawerObj.transform, font, "2xCompact W8A8 (256)", 22, new Vector2(552f, row2bY), new Vector2(196f, 48f));
-                AddModelChip(drawerObj.transform, font, "SPAN FP16 (192)", 13, new Vector2(756f, row2bY), new Vector2(150f, 48f));
-                AddModelChip(drawerObj.transform, font, "LSDIR (256)", 28, new Vector2(914f, row2bY), new Vector2(138f, 48f));
+                    // Standalone Android Row 2: ClearReality FP16 + 4xLSDIR-C3 + OFF
+                    CreateAnchoredLabel(drawerObj.transform, font, "高清 4x", new Vector2(28f, row2Y), new Vector2(96f, 50f), 18, SpatialUISkin.TextSecondary);
+                    AddModelChip(drawerObj.transform, font, "ClearReal FP16 (192)", 29, new Vector2(128f, row2Y), new Vector2(204f, 50f));
+                    AddModelChip(drawerObj.transform, font, "ClearReal FP16 (144)", 35, new Vector2(340f, row2Y), new Vector2(202f, 50f));
+                    AddModelChip(drawerObj.transform, font, "4xLSDIR-C3 (224)", 27, new Vector2(550f, row2Y), new Vector2(188f, 50f));
+                    AddModelChip(drawerObj.transform, font, "4xLSDIR-C3 (192)", 26, new Vector2(746f, row2Y), new Vector2(188f, 50f));
+                    AddModelChip(drawerObj.transform, font, "OFF (Raw)", 0, new Vector2(942f, row2Y), new Vector2(110f, 50f));
+
+                    // Standalone Android Row 3: Ultra-Fast 2x W8A8 & Reference
+                    float row2bY = -186f;
+                    CreateAnchoredLabel(drawerObj.transform, font, "极速 / 参考", new Vector2(28f, row2bY), new Vector2(104f, 48f), 18, SpatialUISkin.TextSecondary);
+                    AddModelChip(drawerObj.transform, font, "2xCompact W8A8 (320)", 30, new Vector2(136f, row2bY), new Vector2(202f, 48f));
+                    AddModelChip(drawerObj.transform, font, "2xCompact W8A8 (288)", 23, new Vector2(346f, row2bY), new Vector2(198f, 48f));
+                    AddModelChip(drawerObj.transform, font, "2xCompact W8A8 (256)", 22, new Vector2(552f, row2bY), new Vector2(196f, 48f));
+                    AddModelChip(drawerObj.transform, font, "SPAN FP16 (192)", 13, new Vector2(756f, row2bY), new Vector2(150f, 48f));
+                    AddModelChip(drawerObj.transform, font, "LSDIR (256)", 28, new Vector2(914f, row2bY), new Vector2(138f, 48f));
+                }
             }
 
-            float extraY = isPcRtx ? 0f : -58f;
+            float extraY = compactDrawer ? 0f : -58f;
 
             // Divider line
             var divObj = new GameObject("DrawerDivider");
@@ -335,17 +386,25 @@ namespace PicoFoveatedSR
 
             SpatialUISkin.AddPill(chipObj, SpatialUISkin.GlassChipSurface, bordered: true);
 
-            _chipTitleText = CreateText("ChipTitle", chipObj.transform, font, 21, TextAnchor.MiddleLeft,
+            _chipTitleText = CreateText("ChipTitle", chipObj.transform, font, 20, TextAnchor.MiddleLeft,
                 "内置测试图", SpatialUISkin.TextPrimary);
+            _chipTitleText.resizeTextForBestFit = true;
+            _chipTitleText.resizeTextMinSize = 14;
+            _chipTitleText.resizeTextMaxSize = 20;
+            _chipTitleText.verticalOverflow = VerticalWrapMode.Truncate;
             var ctRt = _chipTitleText.GetComponent<RectTransform>();
-            ctRt.anchorMin = new Vector2(0f, 0f); ctRt.anchorMax = new Vector2(0.45f, 1f);
-            ctRt.offsetMin = new Vector2(24f, 0f); ctRt.offsetMax = new Vector2(-8f, 0f);
+            ctRt.anchorMin = new Vector2(0f, 0f); ctRt.anchorMax = new Vector2(0.28f, 1f);
+            ctRt.offsetMin = new Vector2(22f, 0f); ctRt.offsetMax = new Vector2(-6f, 0f);
 
-            _chipMetaText = CreateText("ChipMeta", chipObj.transform, font, 20, TextAnchor.MiddleRight,
+            _chipMetaText = CreateText("ChipMeta", chipObj.transform, font, 19, TextAnchor.MiddleRight,
                 "90 FPS · 4xNomosUni_SPAN · 眼动已连", SpatialUISkin.TextSecondary);
+            _chipMetaText.resizeTextForBestFit = true;
+            _chipMetaText.resizeTextMinSize = 14;
+            _chipMetaText.resizeTextMaxSize = 19;
+            _chipMetaText.verticalOverflow = VerticalWrapMode.Truncate;
             var cmRt = _chipMetaText.GetComponent<RectTransform>();
-            cmRt.anchorMin = new Vector2(0.42f, 0f); cmRt.anchorMax = new Vector2(1f, 1f);
-            cmRt.offsetMin = new Vector2(8f, 0f); cmRt.offsetMax = new Vector2(-24f, 0f);
+            cmRt.anchorMin = new Vector2(0.27f, 0f); cmRt.anchorMax = new Vector2(1f, 1f);
+            cmRt.offsetMin = new Vector2(6f, 0f); cmRt.offsetMax = new Vector2(-22f, 0f);
 
             statusText = _chipMetaText;
 
@@ -690,15 +749,33 @@ namespace PicoFoveatedSR
             Camera cam = gazeProvider != null && gazeProvider.xrCamera != null ? gazeProvider.xrCamera : Camera.main;
             HandleHudVisibilityShortcuts();
 
-            // Place once on first tracked XR frame; NEVER follow head movement afterwards!
+            // Place once on first tracked XR frame and re-center once on real OpenXR pose change inside startup 1.2s; NEVER follow head movement afterwards!
             if (!_placedOnce && cam != null)
             {
+                _initialCamPos = cam.transform.position;
+                _initialCamRot = cam.transform.rotation;
+                _sawRealXrPose = false;
+                _initialPlaceElapsed = 0f;
                 PlaceHudAtCurrentLookDirection();
+            }
+            else if (!_sawRealXrPose && _initialPlaceElapsed < 1.2f && cam != null)
+            {
+                _initialPlaceElapsed += Time.unscaledDeltaTime;
+                float dPos = Vector3.Distance(cam.transform.position, _initialCamPos);
+                float dRot = Quaternion.Angle(cam.transform.rotation, _initialCamRot);
+                if (dPos > 0.05f || dRot > 0.8f)
+                {
+                    _sawRealXrPose = true;
+                    _initialCamPos = cam.transform.position;
+                    _initialCamRot = cam.transform.rotation;
+                    PlaceHudAtCurrentLookDirection();
+                }
             }
 
             bool browserOpen = fileBrowser != null && fileBrowser.IsOpen;
             if (browserOpen)
             {
+                _wasBrowserOpen = true;
                 HideLaser();
                 _hoveredIdx = -1;
                 _isScrubbing = false;
@@ -710,6 +787,12 @@ namespace PicoFoveatedSR
                     _rootGroup.blocksRaycasts = false;
                 }
                 return;
+            }
+            if (_wasBrowserOpen)
+            {
+                _wasBrowserOpen = false;
+                PlaceHudAtCurrentLookDirection();
+                MarkInteraction();
             }
 
             UpdateHudLaserAndTapToToggle(cam);
@@ -969,7 +1052,7 @@ namespace PicoFoveatedSR
 
                 if (entry.Kind == ButtonStyleKind.Toggle && entry.Label != null)
                 {
-                    entry.Label.color = active ? SpatialUISkin.TextAccent : SpatialUISkin.TextPrimary;
+                    entry.Label.color = active ? SpatialUISkin.ToggleOnText : SpatialUISkin.TextPrimary;
                 }
             }
         }
@@ -1063,7 +1146,7 @@ namespace PicoFoveatedSR
             {
                 timeText.text = pipeline.IsPlayingVideo
                     ? $"{FormatTime(pipeline.VideoCurrentTime)} / {FormatTime(pipeline.VideoDuration)}"
-                    : "测试图 · 00:00";
+                    : (pipeline.HasSelectedMedia ? "测试图 · 00:00" : "请选择视频");
             }
             if (playPauseButtonLabel != null)
                 playPauseButtonLabel.text = (pipeline.IsPlayingVideo && !pipeline.IsVideoPaused) ? "<b>暂停</b>" : "<b>播放</b>";
@@ -1130,9 +1213,31 @@ namespace PicoFoveatedSR
                 FoveatedSRMode.Npu_MoSR_HQ_128 => "4xNomos2_hq_mosr (NPU 512)",
                 FoveatedSRMode.Npu_MoSR_HQ_160 => "4xNomos2_hq_mosr (NPU 640)",
                 FoveatedSRMode.Npu_UltraSharpV2_Lite_128 => "4x-UltraSharpV2_Lite (NPU 512)",
-                FoveatedSRMode.Rtx_ClearReality_4x => "4x-ClearRealityV1 FP16 (RTX)",
+                FoveatedSRMode.Rtx_ClearReality_4x => "ClearRealityV1 4x",
                 FoveatedSRMode.Rtx_PiSA_SR_384 => "PiSA-SR 384 一步扩散 (RTX)",
                 FoveatedSRMode.Rtx_PiSA_SR_512 => "PiSA-SR 512 一步扩散 (RTX)",
+                FoveatedSRMode.Rtx_NvidiaVsr_Q4 => "NVIDIA RTX VSR Q4 (10-bit)",
+                FoveatedSRMode.Rtx_NvidiaVsr_Q3 => "NVIDIA RTX VSR Q3 (10-bit)",
+                FoveatedSRMode.Rtx_NvidiaVsr_HighBitrate => "NVIDIA RTX VSR HighBitrate (10-bit)",
+                FoveatedSRMode.Rtx_NvidiaVsr_Q4_DeblurMed => "RTX VSR Q4 + 丝滑去模糊 Med (10-bit)",
+                FoveatedSRMode.Rtx_NvidiaVsr_Q4_DeblurHigh => "RTX VSR Q4 + 神经去模糊 High (10-bit)",
+                FoveatedSRMode.Rtx_NvidiaVsr_Q4_DeblurUltra => "RTX VSR Q4 + 神经去模糊 Ultra (10-bit)",
+                FoveatedSRMode.Rtx_Nomos2_ESRGAN_TRT_128 => "4xNomos2_otf_esrgan 512 (TRT FP16)",
+                FoveatedSRMode.Rtx_Nomos2_ESRGAN_TRT_160 => "4xNomos2_otf_esrgan 640 (TRT FP16)",
+                FoveatedSRMode.Rtx_NomosUni2x_SPAN_256 => "Nomos 2x (256→512)",
+                FoveatedSRMode.Rtx_NomosUni2x_SPAN_320 => "Nomos 2x (320→640)",
+                FoveatedSRMode.Rtx_NomosUni2x_ESRGAN_256 => "Nomos ESRGAN 2x",
+                FoveatedSRMode.Rtx_RealPLKSR2x_NN_256 => "PLKSR 2x (256)",
+                FoveatedSRMode.Rtx_RealPLKSR2x_Real_256 => "PLKSR-Real 2x",
+                FoveatedSRMode.Rtx_RealPLKSR2x_NN_PlusVsr4x => "PLKSR+VSR Q4",
+                FoveatedSRMode.Rtx_NomosUni2x_PlusVsr4x => "Nomos+VSR Q4",
+                FoveatedSRMode.Rtx_Nomos2_RealPLKSR4x_256 => "4xPLKSR 1024",
+                FoveatedSRMode.Rtx_Nomos2_RealPLKSR4x_192 => "4xPLKSR 768",
+                FoveatedSRMode.Rtx_BHI_RealPLKSR4x_256 => "4xBHI 1024",
+                FoveatedSRMode.Rtx_RealPLKSR2x_192_Optical4x => "PLKSR 192+EASU 4x",
+                FoveatedSRMode.Rtx_RealPLKSR2x_256_Optical4x => "PLKSR 256+EASU 4x",
+                FoveatedSRMode.Rtx_RealPLKSR2x_192_PlusVsrSoft => "PLKSR 192+VSR柔",
+                FoveatedSRMode.Rtx_RealPLKSR2x_256_PlusVsrSoft => "PLKSR 256+VSR柔",
                 _ => pipeline.srMode.ToString()
             };
 
@@ -1158,6 +1263,58 @@ namespace PicoFoveatedSR
             {
                 if (!string.IsNullOrEmpty(pipeline.RtxError))
                     aiStat = $" · <color=#FF7070>RTX异常</color>";
+                else if (RtxNativeSRRunner.IsOptical4xPostMode(pipeline.srMode))
+                {
+                    int inSz = RtxNativeSRRunner.GetInputSize(pipeline.srMode, pipeline.rtxPatchSize);
+                    string syncTag = pipeline.enableFrameSync ? "同步" : "直通";
+                    aiStat = pipeline.RtxUpdateHz > 0.5f
+                        ? $" · <color=#66FFAA>{pipeline.RtxUpdateHz:F0}Hz ({pipeline.RtxLastGpuMs:F1}ms · {inSz}→{inSz * 4} · {syncTag})</color>"
+                        : $" · <color=#FFD266>EASU 4x预热中 ({inSz})...</color>";
+                }
+                else if (RtxNativeSRRunner.IsHybridVsr2xMode(pipeline.srMode))
+                {
+                    int inSz = RtxNativeSRRunner.GetInputSize(pipeline.srMode, pipeline.rtxPatchSize);
+                    if (RtxNativeSRRunner.IsAsyncRtxMode(pipeline.srMode))
+                    {
+                        string syncTag = pipeline.enableFrameSync ? "同步" : "直通";
+                        aiStat = pipeline.RtxUpdateHz > 0.5f
+                            ? $" · <color=#66FFAA>{pipeline.RtxUpdateHz:F0}Hz ({pipeline.RtxLastGpuMs:F1}ms · {inSz}→{inSz * 4} · {syncTag})</color>"
+                            : $" · <color=#FFD266>VSR预热中 ({inSz})...</color>";
+                    }
+                    else
+                    {
+                        aiStat = $" · <color=#88FF88>{pipeline.RtxLastGpuMs:F1}ms ({inSz}→{inSz * 4} · 0延迟)</color>";
+                    }
+                }
+                else if (RtxNativeSRRunner.IsTrtRealPlksr4xMode(pipeline.srMode))
+                {
+                    int inSz = RtxNativeSRRunner.GetInputSize(pipeline.srMode, pipeline.rtxPatchSize);
+                    string syncTag = pipeline.enableFrameSync ? "同步" : "直通";
+                    aiStat = pipeline.RtxUpdateHz > 0.5f
+                        ? $" · <color=#66FFAA>TRT 4× {pipeline.RtxUpdateHz:F0}Hz ({pipeline.RtxLastGpuMs:F1}ms · {inSz}→{inSz * 4} · {syncTag})</color>"
+                        : $" · <color=#FFD266>TRT 4× 引擎预热中 ({inSz}→{inSz * 4})...</color>";
+                }
+                else if (RtxNativeSRRunner.IsTrtRealPlksr2xMode(pipeline.srMode))
+                {
+                    string syncTag = pipeline.enableFrameSync ? "同步" : "直通";
+                    aiStat = pipeline.RtxUpdateHz > 0.5f
+                        ? $" · <color=#66FFAA>TRT 2× {pipeline.RtxUpdateHz:F0}Hz ({pipeline.RtxLastGpuMs:F1}ms · 256→512 · {syncTag})</color>"
+                        : $" · <color=#FFD266>TRT 2× 引擎预热中 (256→512)...</color>";
+                }
+                else if (RtxNativeSRRunner.IsTrt2xMode(pipeline.srMode))
+                {
+                    int inSz = RtxNativeSRRunner.GetTrt2xInputSize(pipeline.srMode);
+                    aiStat = $" · <color=#88FF88>TRT 2× {pipeline.RtxLastGpuMs:F1}ms ({inSz}→{inSz * 2} · 同步 0 延迟)</color>";
+                }
+                else if (pipeline.IsCurrentModeRtxTrt)
+                {
+                    int inSz = RtxNativeSRRunner.GetTrtEsrganInputSize(pipeline.srMode);
+                    int sc = RtxNativeSRRunner.GetOutputScale(pipeline.srMode);
+                    string syncTag = pipeline.enableFrameSync ? "同步" : "直通";
+                    aiStat = pipeline.RtxUpdateHz > 0.5f
+                        ? $" · <color=#66FFAA>TRT {pipeline.RtxUpdateHz:F0}Hz ({pipeline.RtxLastGpuMs:F1}ms · {inSz}→{inSz * sc} · {syncTag})</color>"
+                        : $" · <color=#FFD266>TRT 引擎预热中 ({inSz}→{inSz * sc})...</color>";
+                }
                 else if (pipeline.IsCurrentModeRtxDiffusion)
                 {
                     int res = RtxNativeSRRunner.GetDiffusionResolution(pipeline.srMode);
@@ -1191,7 +1348,7 @@ namespace PicoFoveatedSR
             if (_chipTitleText != null)
             {
                 string title = pipeline.ActiveMediaLabel;
-                if (title.Length > 30) title = title.Substring(0, 29) + "…";
+                if (title.Length > 18) title = title.Substring(0, 17) + "…";
                 _chipTitleText.text = $"<b>{title}</b>";
             }
 

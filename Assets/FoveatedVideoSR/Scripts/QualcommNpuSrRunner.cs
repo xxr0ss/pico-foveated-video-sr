@@ -259,6 +259,44 @@ namespace PicoFoveatedSR
             };
         }
 
+        private static bool? _cachedIsLiteAndroid;
+
+        public static bool IsLiteAndroidBuild()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (_cachedIsLiteAndroid.HasValue)
+                return _cachedIsLiteAndroid.Value;
+            try
+            {
+                using var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+                using var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");
+                using var assets = activity.Call<AndroidJavaObject>("getAssets");
+                string[] list = assets.Call<string[]>("list", "NpuModels");
+                bool hasClearReal = false;
+                bool hasSpan = false;
+                if (list != null)
+                {
+                    for (int i = 0; i < list.Length; i++)
+                    {
+                        if (string.Equals(list[i], "clearreality_4x_192_w8a8_split.tflite", StringComparison.OrdinalIgnoreCase))
+                            hasClearReal = true;
+                        else if (string.Equals(list[i], "span_4x_192_f32io.tflite", StringComparison.OrdinalIgnoreCase))
+                            hasSpan = true;
+                    }
+                }
+                _cachedIsLiteAndroid = hasClearReal && !hasSpan;
+                return _cachedIsLiteAndroid.Value;
+            }
+            catch
+            {
+                _cachedIsLiteAndroid = false;
+                return false;
+            }
+#else
+            return false;
+#endif
+        }
+
         public QualcommNpuSrRunner()
         {
 #if UNITY_ANDROID && !UNITY_EDITOR

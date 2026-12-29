@@ -38,6 +38,9 @@ Shader "PicoFoveatedSR/FoveatedReproject"
             int _VideoLayout;
             int _EyeIndex; // 0 = Left, 1 = Right
             int _UseBicubicInput;
+            float _UseEquirectCrop;
+            float4 _CropRect;  // (minU, minV, sizeU, sizeV) in full sourceTex UV space
+            float _CropStride; // exact integer source texels per SR input pixel (1, 2, 3, 4...)
 
             struct Attributes
             {
@@ -143,6 +146,28 @@ Shader "PicoFoveatedSR/FoveatedReproject"
 
             half4 Frag(Varyings input) : SV_Target
             {
+                if (_UseEquirectCrop > 0.5)
+                {
+                    float2 eqUV = _CropRect.xy + input.uv * _CropRect.zw;
+                    if (_CropStride <= 2.05)
+                    {
+                        // Stride 1: exact 1:1 native texel center (zero blur).
+                        // Stride 2: exact center of 2x2 texel block (hardware bilinear == exact 2x2 box average!).
+                        return half4(SAMPLE_TEXTURE2D_LOD(_MainTex, sampler_MainTex, eqUV, 0).rgb, 1.0);
+                    }
+                    else
+                    {
+                        // Stride >= 3: symmetric 4-tap box downsample over the integer stride block
+                        float2 du = ddx(eqUV);
+                        float2 dv = ddy(eqUV);
+                        float3 c0 = SAMPLE_TEXTURE2D_LOD(_MainTex, sampler_MainTex, eqUV + du * -0.25 + dv * -0.25, 0).rgb;
+                        float3 c1 = SAMPLE_TEXTURE2D_LOD(_MainTex, sampler_MainTex, eqUV + du *  0.25 + dv * -0.25, 0).rgb;
+                        float3 c2 = SAMPLE_TEXTURE2D_LOD(_MainTex, sampler_MainTex, eqUV + du * -0.25 + dv *  0.25, 0).rgb;
+                        float3 c3 = SAMPLE_TEXTURE2D_LOD(_MainTex, sampler_MainTex, eqUV + du *  0.25 + dv *  0.25, 0).rgb;
+                        return half4((c0 + c1 + c2 + c3) * 0.25, 1.0);
+                    }
+                }
+
                 float2 panoUV;
                 if (!TangentUVToPanoUV(input.uv, panoUV))
                 {

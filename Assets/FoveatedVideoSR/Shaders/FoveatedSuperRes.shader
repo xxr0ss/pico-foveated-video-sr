@@ -566,18 +566,26 @@ Shader "PicoFoveatedSR/FoveatedSuperRes"
                 float3 c7 = SAMPLE_TEXTURE2D_LOD(_MainTex, sampler_MainTex, input.uv + float2( 0.0,   px.y), 0).rgb;
                 float3 c8 = SAMPLE_TEXTURE2D_LOD(_MainTex, sampler_MainTex, input.uv + float2( px.x,  px.y), 0).rgb;
 
-                // Variance-clipped 3x3 AABB (same principle as FSR2 / DLSS anti-ghosting clamp)
+                // Tight variance-clipped 3x3 AABB + Per-Pixel Motion Rejection:
+                // Immediately drops temporal history to 0.0 on moving pixels so single-frame SR
+                // micro-texture NEVER sticks to the gaze patch like a dirty window while the video moves!
                 float3 m1 = cur + c0 + c1 + c2 + c3 + c5 + c6 + c7 + c8;
                 float3 m2 = cur*cur + c0*c0 + c1*c1 + c2*c2 + c3*c3 + c5*c5 + c6*c6 + c7*c7 + c8*c8;
                 float3 mu = m1 / 9.0;
                 float3 sigma = sqrt(max(m2 / 9.0 - mu * mu, 0.0));
-                float3 boxMin = mu - sigma * 1.15;
-                float3 boxMax = mu + sigma * 1.15;
+                float3 boxMin = mu - sigma * 0.75;
+                float3 boxMax = mu + sigma * 0.75;
 
                 float3 prev = SAMPLE_TEXTURE2D_LOD(_PrevSRTex, sampler_PrevSRTex, input.uv, 0).rgb;
                 float3 prevClamped = clamp(prev, boxMin, boxMax);
 
-                return half4(lerp(cur, prevClamped, _TemporalBlend), 1.0);
+                // Perceptual luma + chroma motion detector (in sqrt/gamma space so dark & bright skin react equally)
+                float3 curP = sqrt(max(cur, 0.0));
+                float3 prevP = sqrt(max(prev, 0.0));
+                float motionDiff = length(curP - prevP);
+                float staticMask = smoothstep(0.024, 0.006, motionDiff);
+
+                return half4(lerp(cur, prevClamped, _TemporalBlend * staticMask), 1.0);
             }
             ENDHLSL
         }

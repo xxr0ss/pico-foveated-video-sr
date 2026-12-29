@@ -5227,7 +5227,7 @@ MonoBehaviour:
   sharpness: 0.7
   featherInnerRadius: 0.36
   featherOuterRadius: 0.49
-  showFovealRing: 1
+  showFovealRing: 0
   splitABCompare: 0
   useBicubicReprojection: 1
   ringDepthMeters: 1.5

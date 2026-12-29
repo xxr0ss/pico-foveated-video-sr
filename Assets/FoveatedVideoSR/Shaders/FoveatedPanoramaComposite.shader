@@ -60,6 +60,9 @@ Shader "PicoFoveatedSR/FoveatedPanoramaComposite"
             float3 _SRGazeRightR;
             float3 _SRGazeUpR;
             float _SRTanHalfFov;
+            float _SRUseEquirectCrop;
+            float4 _SRCropRectL;
+            float4 _SRCropRectR;
 
             int _VideoLayout; // 0 = 360 Mono, 1 = 180 3D SBS, 2 = 360 3D Over-Under
             float _EnableSR;
@@ -174,13 +177,29 @@ Shader "PicoFoveatedSR/FoveatedPanoramaComposite"
 
                 float3 finalCol = baseCol;
 
-                // Project sphere ray into SR tangent plane
+                // Project sphere ray into SR patch UV (integer-texel equirect crop OR tangent-plane fallback)
                 float projZ = dot(dir, srFwd);
-                if (_EnableSR > 0.5 && projZ > 0.05)
+                bool hasSrUV = false;
+                float2 fovUV = float2(0.0, 0.0);
+                if (_EnableSR > 0.5)
                 {
-                    float projX = dot(dir, srRight) / projZ;
-                    float projY = dot(dir, srUp) / projZ;
-                    float2 fovUV = float2(projX, projY) / (2.0 * srTanHalf) + 0.5;
+                    if (_SRUseEquirectCrop > 0.5)
+                    {
+                        float4 cropRect = (_VideoLayout == 0 || eyeIdx == 0) ? _SRCropRectL : _SRCropRectR;
+                        fovUV = (panoUV - cropRect.xy) / max(cropRect.zw, 1e-5);
+                        hasSrUV = (fovUV.x >= 0.0 && fovUV.x <= 1.0 && fovUV.y >= 0.0 && fovUV.y <= 1.0);
+                    }
+                    else if (projZ > 0.05)
+                    {
+                        float projX = dot(dir, srRight) / projZ;
+                        float projY = dot(dir, srUp) / projZ;
+                        fovUV = float2(projX, projY) / (2.0 * srTanHalf) + 0.5;
+                        hasSrUV = true;
+                    }
+                }
+
+                if (hasSrUV)
+                {
                     float2 delta = fovUV - 0.5;
                     float r = length(delta);
 

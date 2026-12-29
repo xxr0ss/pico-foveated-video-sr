@@ -116,34 +116,39 @@ Shader "PicoFoveatedSR/SpatialGlassUI"
                 if (fillMask <= 0.001)
                     discard;
 
-                // Vertical gradient sheen (0 = bottom, 1 = top) for authentic spatial frosted glass depth
+                // Diagonal optical refraction sheen (top-left warm-luminous highlight -> bottom-right soft mist)
+                // Authentic Apple visionOS / PICO OS 6 Liquid Frosted Glass feel!
+                float nx = saturate(p.x / max(size.x, 1.0) + 0.5);
                 float ny = saturate(p.y / max(size.y, 1.0) + 0.5);
-                float3 fillCol = input.color.rgb * (1.0 + (ny - 0.5) * topSheen);
+                float diag = saturate(ny * 0.72 + (1.0 - nx) * 0.28);
+
+                float3 sheenTint = float3(1.0, 1.0, 1.0);
+                float3 fillCol = lerp(input.color.rgb, sheenTint, diag * topSheen * 0.42);
                 float fillAlpha = input.color.a * fillMask;
 
-                // Crisp top-lit luminous glass hairline rim inside the perimeter
+                // Crisp top-left light-catching specular glass bezel rim
                 float rimContribution = 0.0;
                 if (borderW > 0.05 && rimAlpha > 0.001)
                 {
                     float rimCenter = -borderW * 0.5;
                     float rimDist = abs(sdf - rimCenter);
                     float rimBand = 1.0 - smoothstep(borderW * 0.5 - aa * 0.55, borderW * 0.5 + aa * 0.55, rimDist);
-                    float topLight = lerp(0.48, 1.40, ny);
+                    float specAngle = lerp(0.32, 1.38, diag);
                     // Scale rim cleanly with CanvasGroup alpha so fades stay spotless
-                    float groupVis = saturate(input.color.a * 4.0);
-                    rimContribution = rimBand * rimAlpha * topLight * fillMask * groupVis;
+                    float groupVis = saturate(input.color.a * 3.5);
+                    rimContribution = rimBand * rimAlpha * specAngle * fillMask * groupVis;
                 }
 
-                // Soft inner top highlight bevel for glass cards
+                // Soft luminous inner glass bevel along top-left perimeter
                 float innerHighlight = 0.0;
                 if (topSheen > 0.02)
                 {
-                    float topEdge = smoothstep(0.75, 1.0, ny) * smoothstep(-10.0, -0.5, sdf);
-                    innerHighlight = topEdge * topSheen * 0.45 * fillMask * saturate(input.color.a * 2.0);
+                    float topEdge = smoothstep(0.55, 1.0, diag) * smoothstep(-14.0, -0.5, sdf);
+                    innerHighlight = topEdge * topSheen * 0.42 * fillMask * saturate(input.color.a * 2.2);
                 }
 
-                float3 rimColor = float3(0.92, 0.97, 1.0);
-                float finalAlpha = saturate(fillAlpha + rimContribution * (1.0 - fillAlpha * 0.45));
+                float3 rimColor = float3(1.0, 1.0, 1.0);
+                float finalAlpha = saturate(fillAlpha + rimContribution * (1.0 - fillAlpha * 0.35));
                 float rimWeight = saturate((rimContribution + innerHighlight) / max(finalAlpha, 0.001));
                 float3 finalCol = lerp(fillCol, rimColor, rimWeight);
 
