@@ -14,21 +14,21 @@ On-headset execution targeting **PICO Space Pro / Qualcomm Hexagon HTP v81 NPU**
 - **`4x-ClearRealityV1` Split-Concat W8A8 (`467 KB` INT8×INT8)** designed to fit inside Hexagon VTCM SRAM, alongside **FP16 (`1.64 MB`)** high-precision variants (`144` / `160` / `192` input presets).
 - **Structure-Tensor Coherence-Gated Anisotropic Optical Deconvolution** + **FP16 De-Band** to tighten eyelashes/hair without film grain or color banding.
 - **3-Slot Frame-Sync Panorama Ring Buffer** + fixation-anchored gaze deadzone + neighborhood-clamped temporal stabilization.
-- **Lean Android Lite build support**: setting environment variable `PICO_ANDROID_LITE_BUILD=1` during Gradle export prunes unused models from the generated Gradle copy only (`Assets/StreamingAssets/` remains untouched) and automatically switches the HUD into Lite mode (`ClearRealityV1` W8A8 + FP16).
+- **Lean Android Lite build support**: setting `PICO_ANDROID_LITE_BUILD=1` during Gradle export prunes unused models from the generated Gradle copy only (`Assets/StreamingAssets/` remains untouched) and automatically switches the HUD into Lite mode.
 
 ### 2. PCVR NVIDIA RTX Backend (`NativePlugins/RTX/PicoFoveatedSR_RTX.cu`)
 Zero-copy **D3D11 ↔ CUDA 13 ↔ TensorRT 10.16 FP16** native plugin (multi-architecture CUDA fatbin `sm_75 / sm_86 / sm_89 / sm_120 + compute_75 PTX`):
 - **`RealPLKSR 2x (192→384)` + AMD FSR1 EASU 2× + Structure-Tensor Optical Deconvolution (`→768`)**: clean, natural skin and eyelashes with zero oil-painting brushstrokes.
 - **`4x-ClearRealityV1` TensorRT FP16 (`256→1024`)**: synchronous 0-latency path (~3 ms stereo on RTX 50-series).
-- **Optional 10-bit NVIDIA RTX VSR hybrid cascade** (`TRT 2× → RGB10A2 RTX VSR 2×`) and other experimental RealPLKSR / Nomos / PiSA-SR presets.
+- **Optional 10-bit NVIDIA RTX VSR hybrid cascade** (`TRT 2× → RGB10A2 RTX VSR 2×`) and other experimental presets.
 - **Integer-source-texel-locked equirectangular cropping** (`±0.65°` deadzone) to prevent paused-frame warping/jitter when moving eyes.
 - **0 ms TensorRT engine reuse** when toggling Stage-2 options sharing the same ONNX engine.
 
-### 3. Pure-GPU Fallback Shaders & Luminous Spatial Glass UI
+### 3. Pure-GPU Shaders & Luminous Spatial Glass UI
 - `FoveatedReproject.shader`: Equirectangular integer-texel crop + 16-tap Catmull-Rom bicubic tangent-plane fallback (Mono 360°, VR180 Stereo SBS, 360° Stereo Over-Under).
 - `FoveatedSuperRes.shader`: Pre-Deblock, AMD FSR1 EASU 2×, Neural-Luma 4×, Structure-Tensor Optical Deconvolution, FP16 De-Band, and Variance-Clipped Temporal Stabilization.
 - `FoveatedPanoramaComposite.shader`: Single-Pass Instanced Stereo composite with radial feathering, optional debug gaze ring (**off by default**), and A/B split-screen comparison.
-- `VideoFileBrowserUI.cs` & `FoveatedHUDController.cs`: Luminous Frosted Glass scrollable VR file browser (ray drag inertia, scrollbar, thumbstick, zero-blocking drive listing), real-XR-pose startup placement (never hovers above seated eye height), compact BestFit telemetry pill.
+- `VideoFileBrowserUI.cs` & `FoveatedHUDController.cs`: Luminous Frosted Glass scrollable VR file browser (ray drag inertia, scrollbar, thumbstick, zero-blocking drive listing), real-XR-pose startup placement, compact BestFit telemetry pill.
 
 ---
 
@@ -43,35 +43,81 @@ Assets/
     Resources/Shaders/    # SpatialGlassUI analytical SDF shader
   Plugins/Android/        # PicoNpuSrBridge.java (LiteRT + QNN Hexagon HTP delegate)
 NativePlugins/
+  AndroidNPU/             # pico_npu_fast.c + build_android_npu.ps1 / build_android_npu.sh
   RTX/                    # PicoFoveatedSR_RTX.cu + multi-arch build_rtx_plugin.ps1
-  AndroidNPU/             # pico_npu_fast.c (ARM64 NEON zero-GC color-lock & buffer conversion)
+tools/
+  requirements.txt        # Python dependencies for ONNX / TFLite conversion tools
+  export_pcvr_onnx.py     # Upstream .pth/.safetensors -> TensorRT 10 FP16 .onnx (with RealPLKSR patches)
+  export_android_tflite.py# Upstream 4x-ClearRealityV1 -> Hexagon HTP v81 Split-W8A8 & f32io .tflite
 Packages/                 # Unity 6 UPM dependencies (URP, OpenXR, Input System, Inference Engine)
 ProjectSettings/          # Unity 6 project & OpenXR configuration
 ```
 
 ---
 
-## Models & Third-Party Runtimes
+## Model Download & Setup Guide
 
-**No model weights or proprietary runtime binaries are bundled in this Git repository.**
+**No model weights or proprietary runtime binaries are bundled in this Git repository.** All models are **public upstream pre-trained weights** (not trained from scratch here) converted locally using the scripts in `tools/`.
 
-All super-resolution models referenced by this project are **upstream open-source pre-trained weights** (not trained from scratch here), locally converted/quantized to deployment formats:
-- **`4x-ClearRealityV1`** (by Kim2091, OpenModelDB) → converted locally to FP16 `.onnx` and quantized Split-Concat `W8A8` `.tflite` (`467 KB`) / `FP16` `.tflite` (`1.64 MB`) for Hexagon HTP v81.
-- **`2xPublic_realplksr_dysample_layernorm_real_nn`**, **`2xNomosUni_span_multijpg_ldl`**, **`4xNomos2_realplksr`**, **`4xBHI_realplksr`**, etc. (OpenModelDB / community authors such as Phhofm) → exported locally to FP16 dynamic-batch `.onnx` for TensorRT 10.
-- **`PiSA-SR` / `TAESD`** (optional PCVR diffusion experiment) and **`Real-ESRGAN`** (upstream public weights).
+### 1. Upstream Model Downloads
 
----
+| Model | Author / License | Official Download Source | Used By |
+| :--- | :--- | :--- | :--- |
+| **`4x-ClearRealityV1`** (`SPAN`, `.pth` / `.safetensors`) | Kim2091 | [OpenModelDB](https://openmodeldb.info/models/4x-ClearRealityV1) · [Hugging Face](https://huggingface.co/Kim2091/ClearRealityV1) | Android NPU (W8A8 & FP16) + PCVR (`256→1024`) |
+| **`2xPublic_realplksr_dysample_layernorm_real_nn`** (`RealPLKSR`, `.pth`) | Phhofm (Apache 2.0) | [GitHub `Phhofm/models`](https://github.com/Phhofm/models) (Releases) | PCVR default (`192→384 + EASU 4x`) |
 
-## Quick Start
+### 2. Install Conversion Dependencies (Python 3.10+)
 
-### Standalone Android (PICO Space Pro / OpenXR)
-1. Build `libPicoNpuFast.so` (`arm64-v8a`) from `NativePlugins/AndroidNPU/pico_npu_fast.c` using Android NDK and place it in `Assets/Plugins/Android/libs/arm64-v8a/`.
-2. Place your converted `.tflite` models in `Assets/StreamingAssets/NpuModels/` (e.g., `clearreality_4x_192_w8a8_split.tflite`, `clearreality_4x_160_w8a8_split.tflite`, `clearreality_4x_144_w8a8_split.tflite`, and matching `clearreality_4x_*_f32io.tflite`).
-3. Build Android ARM64 APK in Unity `6000.3+` using the `Android` Build Profile.
-   - To build a lean shareable APK containing only `ClearRealityV1`, set `PICO_ANDROID_LITE_BUILD=1` before running the Unity Android build (see `PicoAndroidPermissionsProcessor.cs`).
+```bash
+pip install -r tools/requirements.txt
+```
 
-### PCVR (Windows + NVIDIA RTX 20/30/40/50 + OpenXR)
-1. **Build the native plugin** (requires CUDA 13 Toolkit, cuDNN 9, ONNX Runtime GPU SDK, TensorRT 10 libs, and MSVC 2022; default `-CudaArch "multi"` targets `sm_75 / sm_86 / sm_89 / sm_120 + PTX`):
+### 3. Standalone Android Setup (PICO Space Pro / Hexagon HTP v81)
+
+1. **Generate the 6 `ClearRealityV1` TFLite models** (`144` / `160` / `192` × Split-W8A8 & FP16):
+   ```bash
+   python tools/export_android_tflite.py \
+     --weights path/to/4x-ClearRealityV1.safetensors \
+     --out-dir Assets/StreamingAssets/NpuModels \
+     --sizes 144 160 192
+   ```
+   *(Optional: pass `--calib-dir path/to/sample_images` to calibrate W8A8 activation ranges on your own real photos/frames instead of the built-in synthetic calibration set.)*
+
+2. **Build `libPicoNpuFast.so` (`arm64-v8a`)**:
+   - **Windows (PowerShell)** — auto-detects `ANDROID_NDK_HOME` or Unity Hub's bundled NDK:
+     ```powershell
+     .\NativePlugins\AndroidNPU\build_android_npu.ps1
+     ```
+   - **Linux / macOS**:
+     ```bash
+     export ANDROID_NDK_HOME=/path/to/android-ndk
+     bash NativePlugins/AndroidNPU/build_android_npu.sh
+     ```
+
+3. **Build the Android APK** in Unity `6000.3+` using the **`Android`** Build Profile.
+   - For a **lean Lite APK** containing only `ClearRealityV1`, set `PICO_ANDROID_LITE_BUILD=1` before running the Unity Android build (`PicoAndroidPermissionsProcessor.cs` prunes the generated Gradle assets copy automatically without modifying `Assets/StreamingAssets/`).
+
+### 4. PCVR Setup (Windows + NVIDIA RTX 20/30/40/50 + OpenXR)
+
+1. **Export FP16 ONNX models** (note: `export_pcvr_onnx.py` automatically patches `PLKConv2d` in-place slice assignment and `LayerNorm` to eliminate slow `ScatterND` / `Where` ops in TensorRT 10):
+   ```powershell
+   # RealPLKSR 2x (192x192, stereo batch=2) -> used by "RealPLKSR 192+EASU 4x"
+   python tools/export_pcvr_onnx.py `
+     --arch realplksr2x `
+     --weights path\to\2xPublic_realplksr_dysample_layernorm_real_nn.pth `
+     --out Assets\StreamingAssets\RTXModels\2xPublic_realplksr_nn_192_dyn_fp16.onnx `
+     --size 192 --batch 2
+
+   # 4x-ClearRealityV1 (dynamic H/W, batch=1)
+   python tools/export_pcvr_onnx.py `
+     --arch clearreality4x `
+     --weights path\to\4x-ClearRealityV1.safetensors `
+     --out Assets\StreamingAssets\RTXModels\4x_ClearRealityV1_fp16.onnx `
+     --size 256 --batch 1
+   ```
+   *(Models can also be placed in `<BuildDir>/RTXModels/`, `%USERPROFILE%\PicoFoveatedSR_RTXModels\`, or any directory pointed to by `PICO_FOVEATED_SR_MODELS_DIR`.)*
+
+2. **Build `PicoFoveatedSR_RTX.dll` and stage runtimes** (requires CUDA 13 Toolkit, cuDNN 9, ONNX Runtime GPU SDK, TensorRT 10 libs, and MSVC 2022; default `-CudaArch "multi"` targets `sm_75 / sm_86 / sm_89 / sm_120 + PTX`):
    ```powershell
    .\NativePlugins\RTX\build_rtx_plugin.ps1 `
      -OrtRoot "<path-to-onnxruntime-win-x64-gpu>" `
@@ -79,13 +125,19 @@ All super-resolution models referenced by this project are **upstream open-sourc
      -CudnnDir "<path-to-cudnn-bin>" `
      -TrtLibsDir "<path-to-tensorrt-libs>"
    ```
-   *(Optionally pass `-NvvfxLibsDir "<path-to-nvvfx-bin>"` if you want the NVIDIA RTX VSR hybrid cascade.)*
-2. **Place FP16 ONNX models** in any of:
-   - `Assets/StreamingAssets/RTXModels/` or `<BuildDir>/RTXModels/`
-   - `%USERPROFILE%\PicoFoveatedSR_RTXModels\`
-   - Or set environment variable `PICO_FOVEATED_SR_MODELS_DIR`.
-3. **Optional video shortcut**: Set `PICO_FOVEATED_SR_VIDEO_DIR` to add a quick shortcut in the VR file browser (defaults to system `Videos` / `Downloads` and local drives).
-4. **Build & Run**: Open in Unity `6000.3+` (Direct3D11 + OpenXR `Eye Gaze Interaction Profile`) and run **`PICO Foveated SR → Build Windows PCVR`**. On first launch per model, TensorRT caches compiled engines under `%USERPROFILE%\AppData\LocalLow\DefaultCompany\PicoFoveatedVideoSR\trt_cache` (or `<ModelsDir>/trt_cache/`).
+   *(Optional: pass `-NvvfxLibsDir "<path-to-nvvfx-bin>"` to enable the 10-bit NVIDIA RTX VSR hybrid cascade.)*
+
+3. **Build & Run**: Open in Unity `6000.3+` (Direct3D11 + OpenXR `Eye Gaze Interaction Profile`) and use menu **`PICO Foveated SR → Build Windows PCVR`**. On first selection per model, TensorRT compiles and caches its GPU-specific engine under `%USERPROFILE%\AppData\LocalLow\DefaultCompany\PicoFoveatedVideoSR\trt_cache` (or `<ModelsDir>/trt_cache/`).
+   - Optional: set `PICO_FOVEATED_SR_VIDEO_DIR` to add a quick shortcut inside the VR video file browser.
+
+### 5. Final File Placement Checklist
+
+| Platform | Destination Folder | Required Files |
+| :--- | :--- | :--- |
+| **Android NPU** | `Assets/StreamingAssets/NpuModels/` | `clearreality_4x_144_w8a8_split.tflite`, `clearreality_4x_160_w8a8_split.tflite`, `clearreality_4x_192_w8a8_split.tflite`, `clearreality_4x_144_f32io.tflite`, `clearreality_4x_160_f32io.tflite`, `clearreality_4x_192_f32io.tflite` |
+| **Android Native** | `Assets/Plugins/Android/libs/arm64-v8a/` | `libPicoNpuFast.so` |
+| **PCVR Models** | `Assets/StreamingAssets/RTXModels/` *(or `<BuildDir>/RTXModels/`)* | `2xPublic_realplksr_nn_192_dyn_fp16.onnx`, `4x_ClearRealityV1_fp16.onnx` |
+| **PCVR Native** | `Assets/FoveatedVideoSR/Plugins/x86_64/` | `PicoFoveatedSR_RTX.dll` + staged ORT/CUDA/cuDNN/TensorRT DLLs (copied by `build_rtx_plugin.ps1`) |
 
 ---
 
