@@ -67,6 +67,32 @@ Zero-copy **D3D11 ↔ CUDA 13 ↔ TensorRT 10.16 FP16** native plugin (multi-arc
 
 ---
 
+## Core Technical Highlights
+
+Running single-image super-resolution inside a VR headset in real time is less about the neural model alone and more about making the foveated patch **tear-free, jitter-free, seamless, and free of grain**:
+
+1. **Frame-Locked Tear-Free Sync (`3-Slot Frame-Sync Ring Buffer`)**
+   - Asynchronous NPU/GPU inference typically incurs 1–2 frames of latency; pasting a delayed SR patch onto the latest panorama frame causes visible misalignment and tearing during head or scene motion.
+   - A 3-slot panoramic ring buffer binds each source video frame, eye `Gaze Pose`, and SR patch by frame index so compositing always targets the **exact matching source frame** (while fast PCVR models like `4x-ClearRealityV1` run synchronously in ~3 ms with `0-latency`).
+
+2. **Anti-Jitter Texel Snapping & Gaze Deadzone**
+   - Natural eye microsaccades cause sub-pixel phase drift under floating-point crops, producing shimmering edges or "jelly warping" even when the video is paused.
+   - `Equirectangular` cropping enforces **integer-texel locking** on the source pixel grid, combined with a `±0.65°` fixation-anchored deadzone and neighborhood-clamped temporal stabilization to suppress static jitter and flicker.
+
+3. **Zero-Halo Color Mean-Lock & Seamless Blending (`FP16 De-Band`)**
+   - Some SR models (especially after `INT8` quantization) introduce slight luminance shifts that appear as a distracting dark circle at the center of view, while `8-bit` correction causes color banding.
+   - Per-channel color mean-lock runs in `ARM64 NEON` native code, paired with exact `sRGB ↔ Linear` alignment inside an `FP16 Linear` pipeline, wide radial feathering, and gradient-preserving `FP16 De-Band` to eliminate ring boundaries and shadow banding.
+
+4. **Structure-Tensor Coherence-Gated Optical Deconvolution**
+   - Conventional sharpeners (RCAS/USM) amplify flat-region sensor/compression noise into "film grain" under VR magnification.
+   - 2D Structure Tensor eigenvalue coherence gating leaves isotropic smooth skin and walls largely untouched while tightening PSF blur strictly along the normal of strong 1D features (eyelashes, hair strands, edges).
+
+5. **Zero-Overhead Dual-Backend Execution (`Hexagon VTCM SRAM` & `D3D11 ↔ CUDA` Zero-Copy)**
+   - **Android NPU**: `Split-Concat W8A8` (`467 KB`) fits Hexagon HTP `VTCM SRAM`, paired with a `Zero-GC` `DirectByteBuffer` + `ARM64 NEON` bridge (`libPicoNpuFast.so`).
+   - **PCVR RTX**: zero-copy `D3D11 ↔ CUDA 13` texture interop, batched stereo (`batch=2`) inference, automatic ONNX patches removing slow `ScatterND`/`Where` ops in `RealPLKSR` for full `TensorRT 10 FP16` speed, and `0 ms engine` reuse across shared ONNX presets.
+
+---
+
 ## Project Structure
 
 ```text
@@ -191,6 +217,18 @@ pip install -r tools/requirements.txt
 | Seek ±10s | **Left Thumbstick Left/Right** / **`←` & `→`** |
 | Cycle 3D projection layout (360° / VR180 SBS / 360° OU) | **Right Grip** / **`L`** |
 | Play / Pause | **Left `Y`** / **Thumbstick Click** / **`P`** |
+
+---
+
+## Outlook & Future Work
+
+The open-source SR models currently integrated into this repository (`4x-ClearRealityV1`, `RealPLKSR`, etc.) are all trained on **conventional 2D flat images/video** rather than VR footage, which introduces three inherent mismatches:
+
+1. **No Binocular Consistency**: independent left/right inference on high-frequency textures can produce subtle discrepancies that cause binocular rivalry or micro-ghosting in stereo VR.
+2. **Mismatched VR Degradation Distribution**: `VR180`/`360°` footage exhibits `Equirectangular` stretching, dual-fisheye edge aberration, and distinctive `H.265/HEVC` compression artifacts under high angular magnification.
+3. **No Temporal Coherence**: single-frame image SR can still introduce slight frame-to-frame shimmer on low-bitrate compressed clips.
+
+This project is built to serve as a ready-to-use **eye-tracked foveated capture, frame-locked sync, dual-backend inference, and panoramic compositing foundation**. If future researchers or contributors train dedicated **Stereo-Consistent**, **Temporally Coherent** (`Temporal / Recurrent VSR`), lightweight VR-native SR models targeting edge `NPU` / `TensorRT`, plugging them directly into this base should deliver substantially better quality than generic 2D models.
 
 ---
 

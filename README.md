@@ -67,6 +67,32 @@
 
 ---
 
+## 核心技术难点与实现（Core Technical Highlights）
+
+把单帧图像超分真正放进 VR 头显实时运行，核心难点在于让超分区域**不撕裂、不发抖、不发暗、不产生塑料颗粒感**：
+
+1. **视频帧锁同步防撕裂（`3-Slot Frame-Sync Ring Buffer`）**
+   - 异步 NPU/GPU 推理通常带有 1–2 帧延迟；若将上一帧算完的超分块直接贴到最新全景帧上，转头或画面运动时注视圈内外会产生明显的错位与撕裂。
+   - 本项目通过 3-Slot 全景帧环形缓冲，将原始视频帧、眼动 `Gaze Pose` 与超分 Patch 按帧号严格绑定，合成时永远只把超分结果贴回**同源的那一帧全景**（PCVR 上轻量模型如 `4x-ClearRealityV1` 更是做到 ~3 ms `0-latency` 同步直出）。
+
+2. **源像素网格锁定防抖动 + 眼动锚定死区（`Anti-Jitter Texel Snapping & Gaze Deadzone`）**
+   - 人眼存在自然的微扫视（microsaccades）；若按浮点坐标随意裁剪注视区域，即使视频暂停不动，亚像素相位漂移也会让超分输出产生“果冻扭曲 / 边缘闪烁”。
+   - 在 `Equirectangular` 裁切阶段严格对齐**源视频整数像素网格（`integer-texel locking`）**，叠加注视锚定死区（`±0.65°` `fixation-anchored deadzone`）与邻域钳制时序稳定（`temporal stabilization`），显著抑制静态微抖与闪烁。
+
+3. **无暗斑色彩锁定 + 无色带无缝融合（`Zero-Halo Color Mean-Lock & FP16 De-Band`）**
+   - 部分超分模型（尤其是 `INT8` 量化后）会产生轻微的整体亮度偏移，在 VR 里表现为视野中央一块突兀的“圆形暗斑”，且 `8-bit` 增益校正容易引入色彩断层。
+   - 在 `ARM64 NEON` 原生层执行逐通道均值锁定（`per-channel color mean-lock`），并在 `FP16 Linear` 管线中配合精确 `sRGB ↔ Linear` 对齐、宽过渡带 `radial feathering` 及梯度保留 `FP16 De-Band`，尽量消除注视圈边界感与暗部色带。
+
+4. **结构张量各向异性光学反卷积（`Structure-Tensor Coherence-Gated Optical Deconvolution`）**
+   - 传统锐化（RCAS/USM）在 VR 放大视角下容易把皮肤、墙面的底噪一起放大成“胶片颗粒感”。
+   - 利用 2D Structure Tensor 特征值相干性门控：皮肤与纯色墙面等各向同性平滑区域几乎不锐化，仅沿睫毛、发丝、轮廓等 1D 强相干结构的法线方向收紧清晰度，兼顾锐利度与自然肤质。
+
+5. **双端底层零开销推理优化（`Hexagon VTCM SRAM` & `D3D11 ↔ CUDA` Zero-Copy）**
+   - **Android NPU**：`Split-Concat W8A8`（`467 KB`）适配 Hexagon HTP `VTCM SRAM`，配合 `Zero-GC` `DirectByteBuffer` + `ARM64 NEON`（`libPicoNpuFast.so`）避免 GC 卡顿。
+   - **PCVR RTX**：`D3D11 ↔ CUDA 13` 零拷贝纹理直通、双眼 `batch=2` 合并推理；导出脚本自动修补 `RealPLKSR` 中慢速 `ScatterND`/`Where` 算子以解锁 `TensorRT 10 FP16` 全速，并支持共享 ONNX 的 `0 ms engine` 复用。
+
+---
+
 ## 项目结构
 
 ```text
@@ -191,6 +217,18 @@ pip install -r tools/requirements.txt
 | 快进 / 快退 ±10s | **左摇杆 左/右** / **`←` 与 `→`** |
 | 切换 3D 投影模式（360° / VR180 SBS / 360° OU） | **右 Grip** / **`L`** |
 | 播放 / 暂停 | **左手 `Y`** / **按下摇杆** / **`P`** |
+
+---
+
+## 未来展望（Outlook）
+
+目前本仓库接入的开源超分模型（`4x-ClearRealityV1`、`RealPLKSR` 等）均针对**传统 2D 平面图像/视频**训练，并非专门为 VR 画面设计，因此仍存在三个固有局限：
+
+1. **缺少双目一致性约束（`Binocular Consistency`）**：左右眼独立超分在高频纹理处可能生成微小差异，导致 VR 观感中出现“双目视觉竞争（`binocular rivalry`）”或轻微重影。
+2. **退化分布不匹配**：`VR180`/`360°` 视频具有独特的 `Equirectangular` 投影拉伸、双鱼眼边缘像差，以及高角放大倍率下的 `H.265/HEVC` 特定压缩伪影。
+3. **缺少时序连贯性（`Temporal Coherence`）**：单帧图像超分在低码率压缩片段上仍可能引入轻微的帧间细节跳动。
+
+本项目希望作为一套开箱即用的**眼动追踪注视点采集、帧锁同步、双端推理与全景合成基座（foundation）**；如果未来社区或研究者能够针对 VR 画面退化分布，训练出**双目一致（`Stereo-Consistent`）、具备轻量时序建模（`Temporal / Recurrent VSR`）且适配端侧 `NPU` / `TensorRT`** 的专用 VR 超分模型，直接接入本基座即可获得远超通用 2D 模型的效果。
 
 ---
 
