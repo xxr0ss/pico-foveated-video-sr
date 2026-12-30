@@ -20,6 +20,9 @@ Download prebuilt Lite packages directly from [GitHub Releases](https://github.c
 - **PCVR Lite is ready out of the box**: TensorRT 10 / CUDA / cuDNN / VC++ 2022 runtimes are bundled inside the zip — extract and launch. On the first selection of each model, TensorRT compiles and caches a GPU-specific engine locally (typically ~10–30 s).
 - **Android Lite**: sideload the `.apk` onto your PICO Space Pro headset.
 
+> [!NOTE]
+> To keep download sizes manageable, the prebuilt Releases bundle only a small selection of models that looked best in the author's testing. This repository is intended as an extensible **eye-tracked foveated VR super-resolution foundation** — if you want a different look, content profile, or higher-end model for your hardware, you can easily point an AI coding assistant at this repo to find, convert, and plug in other open-source `ONNX` / `TFLite` SR models.
+
 ---
 
 ## Visual Comparison (Showcase)

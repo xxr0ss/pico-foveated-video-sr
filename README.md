@@ -20,6 +20,9 @@
 - **PCVR Lite 解压即用**：压缩包内已内置 `TensorRT 10` / `CUDA` / `cuDNN` / `VC++ 2022` 运行库，无需额外配置 Python 或 CUDA 环境。首次切换到某个模型时，TensorRT 会在本地自动编译并缓存对应显卡的 engine（通常约 10–30 秒）。
 - **Android Lite**：直接将 `.apk` 侧载安装到 PICO Space Pro 头显即可使用。
 
+> [!NOTE]
+> 为了控制安装包体积，Release 中目前仅内置了作者个人实测主观观感较好的少数模型。本项目本质上提供的是一个**眼动追踪 Foveated VR 超分辨率基座（foundation）**——如果你有特定的画风偏好、视频类型或更强的硬件，也可以直接基于本仓库让 AI 帮你检索、转换并接入更合适的开源超分模型（`ONNX` / `TFLite`）。
+
 ---
 
 ## 效果对比（Showcase）
