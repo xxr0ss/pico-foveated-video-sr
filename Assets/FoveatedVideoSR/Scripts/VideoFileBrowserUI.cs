@@ -4,22 +4,34 @@ using System.IO;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
-using UnityEngine.XR;
 #if UNITY_ANDROID && !UNITY_EDITOR
 using UnityEngine.Android;
 #endif
 
 namespace PicoFoveatedSR
 {
+    public enum BrowserViewMode
+    {
+        List = 0,
+        Grid = 1
+    }
+
+    public enum BrowserSortField
+    {
+        Name = 0,
+        Time = 1,
+        Size = 2
+    }
+
     /// <summary>
-    /// Modern Apple visionOS / PICO OS 6 inspired Luminous Spatial Glass File Browser for PCVR & Android:
-    ///   - Split-pane frosted platinum glass window (Left Navigation Rail + Right Smooth Scrollable Content)
-    ///   - Pixel-smooth inertial scrolling via:
-    ///       1) Controller Ray Trigger-Drag anywhere on the list (tap < 14px to open, drag to scroll with momentum!)
-    ///       2) Interactive Draggable Scrollbar on the right edge
-    ///       3) Continuous smooth Right / Left Thumbstick scrolling
-    ///       4) PC Mouse Scroll Wheel & Keyboard arrows
-    ///   - Zero blocking DriveInfo I/O (uses instant Environment.GetLogicalDrives() on PC, /sdcard + MediaStore on Android)
+    /// Minimalist Light-First Spatial Glass File Browser for PCVR & Android:
+    ///   - Alabaster porcelain frosted glass split-pane (optional Dark Obsidian theme toggle)
+    ///   - Dual-mode virtualized viewport: List view & 3-column Grid view
+    ///   - Sort by Name / Modified Time / File Size with Asc/Desc direction toggle
+    ///   - Hot-plug resilient Favorite Folders (auto drive-letter rebind on Windows via Volume Serial,
+    ///     graceful offline state & unpin on disconnected USB drives / SD cards)
+    ///   - Pixel-smooth inertial scrolling via ray trigger-drag, draggable scrollbar, thumbstick & mouse wheel
+    ///   - Zero main-thread blocking disk I/O
     /// </summary>
     public class VideoFileBrowserUI : MonoBehaviour
     {
@@ -28,33 +40,48 @@ namespace PicoFoveatedSR
             public string DisplayName;
             public string FullPath;
             public string MetaText;
+            public string SubMetaText;
+            public long FileSizeBytes;
+            public long LastWriteUtcTicks;
             public bool IsDirectory;
             public bool IsDrive;
+            public bool IsRemovableDrive;
             public bool IsParentUp;
             public bool IsBuiltInChart;
+            public bool IsFavoriteItem;
+            public string FavoriteId;
+            public bool IsOffline;
         }
 
-        private class NavButtonEntry
+        private class UIButtonEntry
         {
             public string Tag;
             public Button Button;
-            public Graphic Bg;
+            public SpatialGlassRect Bg;
             public Text Label;
+            public Image Icon;
             public RectTransform Rect;
             public Func<bool> IsActive;
+            public bool IsDestructive;
         }
 
-        private class RowPoolSlot
+        private class ItemSlot
         {
             public GameObject Root;
             public RectTransform Rect;
-            public Graphic Bg;
-            public Graphic BadgeBg;
-            public Text BadgeLabel;
+            public SpatialGlassRect Bg;
+            public RectTransform IconRect;
+            public Image IconImage;
+            public RectTransform TitleRect;
             public Text TitleLabel;
+            public RectTransform MetaRect;
             public Text MetaLabel;
+            public RectTransform StarRect;
+            public SpatialGlassRect StarBg;
+            public Text StarLabel;
             public Button Button;
             public int BoundEntryIndex = -1;
+            public BrowserViewMode AppliedMode = (BrowserViewMode)(-1);
         }
 
         [Header("References")]
@@ -77,36 +104,88 @@ namespace PicoFoveatedSR
 
         public bool IsOpen { get; private set; }
 
-        private const float WindowWidth = 1340f;
-        private const float WindowHeight = 840f;
-        private const float SidebarWidth = 250f;
-        private const float RowHeight = 64f;
-        private const float RowSpacing = 10f;
-        private const float RowPitch = RowHeight + RowSpacing;
+        // Layout metrics (crisp airy proportions)
+        private const float WindowWidth = 1380f;
+        private const float WindowHeight = 860f;
+        private const float SidebarWidth = 268f;
+
+        private const float ListCardHeight = 62f;
+        private const float ListGapY = 8f;
+        private const float ListPitchY = ListCardHeight + ListGapY;
+
+        private const int GridColumns = 4;
+        private const float GridGapX = 16f;
+        private const float GridGapY = 14f;
+        private const float GridCardHeight = 190f;
+        private const float GridPitchY = GridCardHeight + GridGapY;
+
         private const float DragThresholdPx = 14f;
 
+        private const string PrefViewMode = "PicoFoveatedSR.Browser.ViewMode";
+        private const string PrefSortField = "PicoFoveatedSR.Browser.SortField";
+        private const string PrefSortAsc = "PicoFoveatedSR.Browser.SortAsc";
+
+        private const string VirtualDrivesPath = "PC://Drives";
+        private const string VirtualFavoritesPath = "Favorites://All";
+        private const string VirtualMediaStorePath = "MediaStore://Videos";
+
         private readonly List<FileEntry> _entries = new List<FileEntry>();
-        private readonly List<RowPoolSlot> _rowSlots = new List<RowPoolSlot>();
-        private readonly List<NavButtonEntry> _navButtons = new List<NavButtonEntry>();
-        private readonly List<NavButtonEntry> _headerButtons = new List<NavButtonEntry>();
+        private readonly List<ItemSlot> _itemSlots = new List<ItemSlot>();
+        private readonly List<UIButtonEntry> _navButtons = new List<UIButtonEntry>();
+        private readonly List<UIButtonEntry> _headerButtons = new List<UIButtonEntry>();
+        private readonly List<UIButtonEntry> _toolbarButtons = new List<UIButtonEntry>();
+
+        private FavoriteFolderStore _favStore;
+        private BrowserViewMode _viewMode = BrowserViewMode.List;
+        private BrowserSortField _sortField = BrowserSortField.Name;
+        private bool _sortAscending = true;
+
+        // Cached visuals for instant theme switching
+        private SpatialGlassRect _shellBg;
+        private SpatialGlassRect _sidebarBg;
+        private SpatialGlassRect _miniBarBg;
+        private SpatialGlassRect _sortGroupBg;
+        private SpatialGlassRect _viewGroupBg;
+        private SpatialGlassRect _scrollbarTrackBg;
+        private SpatialGlassRect _scrollbarThumbBg;
+        private SpatialGlassRect _playbackTrackBg;
+        private SpatialGlassRect _playbackFillBg;
+        private SpatialGlassRect _playbackKnobBg;
+        private Image _headerDividerImg;
+        private Image _sidebarDividerImg;
+
+        private Text _brandTitleText;
+        private Text _brandSubText;
+        private Text _sectionLocText;
+        private Text _tipText;
+        private Text _countPillText;
+        private Text _navFavLabel;
+        private Image _hdrThemeIcon;
+        private Text _hdrFavLabel;
+        private Text _sortDirLabel;
+        private RectTransform _hdrFavRect;
+        private RectTransform _headerPathRect;
 
         private RectTransform _viewportRect;
         private RectTransform _scrollbarTrackRect;
         private RectTransform _scrollbarThumbRect;
-        private Graphic _scrollbarThumbGraphic;
         private GameObject _miniPlayerBarObj;
-        private Graphic _playbackFillGraphic;
-        private Text _countPillText;
         private CanvasGroup _canvasGroup;
 
         private string _currentDirectory = "";
-        private bool _isMediaStoreView = false;
-        private int _selectedIndex = 0;
+        private bool _isMediaStoreView;
+        private bool _isFavoritesView;
+        private int _selectedIndex;
+
+        // Temporary toast / status banner
+        private string _toastText = "";
+        private float _toastUntilTime;
 
         // Smooth pixel scrolling + inertia state
-        private float _scrollY = 0f;
-        private float _scrollVelocity = 0f;
-        private float _viewportHeight = 610f;
+        private float _scrollY;
+        private float _scrollVelocity;
+        private float _viewportHeight = 584f;
+        private float _viewportWidth = 1020f;
 
         // Drag / Scrollbar / Hover state
         private bool _isDraggingList;
@@ -115,12 +194,20 @@ namespace PicoFoveatedSR
         private float _dragStartScrollY;
         private float _lastDragLocalY;
         private int _dragStartEntryIdx = -1;
+        private bool _dragStartedOnStar;
         private bool _isDraggingScrollbar;
         private bool _isScrubbingBrowserBar;
 
         private int _hoveredEntryIndex = -1;
+        private bool _hoveredStar;
         private int _hoveredNavIdx = -1;
         private int _hoveredHeaderIdx = -1;
+        private int _hoveredToolbarIdx = -1;
+
+        // Hot-plug drive monitoring (zero I/O bitmask)
+        private string _lastDriveSignature = "";
+        private float _nextDrivePollTime;
+        private List<MountedVolumeInfo> _cachedVolumes = new List<MountedVolumeInfo>();
 
         // Startup XR recenter & Android permission auto-refresh
         private bool _pendingInitialXrPlace;
@@ -148,16 +235,16 @@ namespace PicoFoveatedSR
             ".mp4", ".mkv", ".mov", ".webm", ".m4v", ".ts", ".avi"
         };
 
-        private static readonly Color RowNormalColor = new Color(1.00f, 1.00f, 1.00f, 0.08f);
-        private static readonly Color RowHoverColor  = new Color(1.00f, 1.00f, 1.00f, 0.22f);
-        private static readonly Color RowActiveColor = new Color(1.00f, 1.00f, 1.00f, 0.90f);
-
         private void Awake()
         {
             if (pipeline == null)
                 pipeline = FindFirstObjectByType<FoveatedVideoSRPipeline>();
             if (gazeProvider == null)
                 gazeProvider = FindFirstObjectByType<EyeGazeProvider>();
+
+            LoadPreferences();
+            _favStore = new FavoriteFolderStore();
+            SpatialUISkin.OnThemeChanged += HandleThemeChanged;
 
             RequestStoragePermission();
             RebuildModernSpatialBrowser();
@@ -166,16 +253,34 @@ namespace PicoFoveatedSR
 
         private void OnDestroy()
         {
+            SpatialUISkin.OnThemeChanged -= HandleThemeChanged;
             if (_laserLine != null) Destroy(_laserLine.gameObject);
             if (_hitCursorDot != null) Destroy(_hitCursorDot);
         }
 
+        private void LoadPreferences()
+        {
+            _viewMode = (BrowserViewMode)Mathf.Clamp(PlayerPrefs.GetInt(PrefViewMode, 0), 0, 1);
+            _sortField = (BrowserSortField)Mathf.Clamp(PlayerPrefs.GetInt(PrefSortField, 0), 0, 2);
+            _sortAscending = PlayerPrefs.GetInt(PrefSortAsc, 1) != 0;
+        }
+
+        private void SavePreferences()
+        {
+            PlayerPrefs.SetInt(PrefViewMode, (int)_viewMode);
+            PlayerPrefs.SetInt(PrefSortField, (int)_sortField);
+            PlayerPrefs.SetInt(PrefSortAsc, _sortAscending ? 1 : 0);
+            PlayerPrefs.Save();
+        }
+
         private Font GetRuntimeFont() => UIFontHelper.GetCjkFont(26);
 
-        /// <summary>
-        /// Replaces legacy dark static scene boxes with a modern Apple visionOS / PICO OS 6
-        /// Luminous Frosted Glass split-pane browser with true pixel-smooth scrollable viewport.
-        /// </summary>
+        private void HandleThemeChanged()
+        {
+            ApplyThemeColors();
+            UpdateLaserColors();
+        }
+
         private void RebuildModernSpatialBrowser()
         {
             if (browserCanvas == null)
@@ -186,18 +291,18 @@ namespace PicoFoveatedSR
             SpatialUISkin.EnsureCanvasShaderChannels(browserCanvas);
             Transform root = browserCanvas.transform;
 
-            // Clear old flat dark scene children cleanly
             for (int i = root.childCount - 1; i >= 0; i--)
                 Destroy(root.GetChild(i).gameObject);
 
-            _rowSlots.Clear();
+            _itemSlots.Clear();
             _navButtons.Clear();
             _headerButtons.Clear();
+            _toolbarButtons.Clear();
             shortcutButtons = null;
 
             var canvasRt = browserCanvas.GetComponent<RectTransform>();
             canvasRt.sizeDelta = new Vector2(WindowWidth, WindowHeight);
-            canvasRt.localScale = Vector3.one * 0.00112f;
+            canvasRt.localScale = Vector3.one * 0.00110f;
 
             _canvasGroup = browserCanvas.GetComponent<CanvasGroup>();
             if (_canvasGroup == null) _canvasGroup = browserCanvas.gameObject.AddComponent<CanvasGroup>();
@@ -205,17 +310,13 @@ namespace PicoFoveatedSR
 
             Font font = GetRuntimeFont();
 
-            // 1. Main Luminous Frosted Glass Window Shell
+            // 1. Main Alabaster Frosted Glass Shell
             var bgObj = new GameObject("SpatialBrowserShell");
             bgObj.transform.SetParent(root, false);
-            var bgRt = bgObj.AddComponent<RectTransform>();
-            bgRt.anchorMin = Vector2.zero;
-            bgRt.anchorMax = Vector2.one;
-            bgRt.offsetMin = Vector2.zero;
-            bgRt.offsetMax = Vector2.zero;
-            SpatialUISkin.AddGlassCard(bgObj, SpatialUISkin.GlassDrawerSurface, radiusPx: 40f, borderPx: 1.8f, rimAlpha: 0.48f);
+            StretchFull(bgObj.AddComponent<RectTransform>());
+            _shellBg = SpatialUISkin.AddGlassCard(bgObj, SpatialUISkin.GlassWindowSurface, radiusPx: 36f, borderPx: 1.5f, rimAlpha: 0.36f, topSheen: 0.16f);
 
-            // 2. Left Recessed Navigation Sidebar Rail (visionOS Files style)
+            // 2. Left Soft Stone Sidebar Rail
             var sideObj = new GameObject("SidebarRail");
             sideObj.transform.SetParent(root, false);
             var sideRt = sideObj.AddComponent<RectTransform>();
@@ -224,149 +325,234 @@ namespace PicoFoveatedSR
             sideRt.pivot = new Vector2(0f, 0.5f);
             sideRt.offsetMin = new Vector2(18f, 18f);
             sideRt.offsetMax = new Vector2(18f + SidebarWidth, -18f);
-            SpatialUISkin.AddGlassCard(sideObj, SpatialUISkin.GlassSidebarSurface, radiusPx: 28f, borderPx: 1.2f, rimAlpha: 0.24f);
+            _sidebarBg = SpatialUISkin.AddGlassCard(sideObj, SpatialUISkin.GlassSidebarSurface, radiusPx: 26f, borderPx: 1.1f, rimAlpha: 0.20f, topSheen: 0.10f);
 
-            var brandTxt = CreateText("BrandTitle", sideObj.transform, font, 28, TextAnchor.MiddleLeft,
+            _brandTitleText = CreateText("BrandTitle", sideObj.transform, font, 27, TextAnchor.MiddleLeft,
                 "<b>视频片库</b>", SpatialUISkin.TextPrimary);
-            var brandRt = brandTxt.GetComponent<RectTransform>();
+            var brandRt = _brandTitleText.GetComponent<RectTransform>();
             brandRt.anchorMin = new Vector2(0f, 1f);
             brandRt.anchorMax = new Vector2(1f, 1f);
             brandRt.pivot = new Vector2(0.5f, 1f);
-            brandRt.anchoredPosition = new Vector2(0f, -20f);
-            brandRt.sizeDelta = new Vector2(-36f, 44f);
+            brandRt.anchoredPosition = new Vector2(0f, -22f);
+            brandRt.sizeDelta = new Vector2(-40f, 40f);
 
-            var subBrand = CreateText("BrandSub", sideObj.transform, font, 17, TextAnchor.MiddleLeft,
-                Application.platform == RuntimePlatform.Android ? "PICO Space Pro · NPU" : "PCVR · RTX TensorRT FP16",
+            _brandSubText = CreateText("BrandSub", sideObj.transform, font, 15, TextAnchor.MiddleLeft,
+                Application.platform == RuntimePlatform.Android ? "PICO Space Pro · NPU" : "PCVR · RTX TensorRT",
                 SpatialUISkin.TextSecondary);
-            var subRt = subBrand.GetComponent<RectTransform>();
+            var subRt = _brandSubText.GetComponent<RectTransform>();
             subRt.anchorMin = new Vector2(0f, 1f);
             subRt.anchorMax = new Vector2(1f, 1f);
             subRt.pivot = new Vector2(0.5f, 1f);
-            subRt.anchoredPosition = new Vector2(0f, -62f);
-            subRt.sizeDelta = new Vector2(-36f, 26f);
+            subRt.anchoredPosition = new Vector2(0f, -60f);
+            subRt.sizeDelta = new Vector2(-40f, 24f);
 
-            // Build platform-tailored Sidebar Navigation Items
-            float navY = -112f;
+            _sectionLocText = CreateText("SectionLoc", sideObj.transform, font, 14, TextAnchor.MiddleLeft,
+                "位置", SpatialUISkin.TextSecondary);
+            var locRt = _sectionLocText.GetComponent<RectTransform>();
+            locRt.anchorMin = new Vector2(0f, 1f);
+            locRt.anchorMax = new Vector2(1f, 1f);
+            locRt.pivot = new Vector2(0.5f, 1f);
+            locRt.anchoredPosition = new Vector2(0f, -104f);
+            locRt.sizeDelta = new Vector2(-44f, 22f);
+
+            float navY = -134f;
+            const float navStep = 56f;
             if (Application.platform == RuntimePlatform.Android)
             {
                 AddSidebarNavItem(sideObj.transform, font, "root", "存储目录", navY,
-                    () => !_isMediaStoreView && _currentDirectory.StartsWith("/sdcard") && !_currentDirectory.Contains("/Movies") && !_currentDirectory.Contains("/Download") && !_currentDirectory.Contains("/DCIM"));
-                navY -= 66f;
+                    () => !_isMediaStoreView && !_isFavoritesView && _currentDirectory == "/sdcard");
+                navY -= navStep;
+                var favEntry = AddSidebarNavItem(sideObj.transform, font, "favorites", "★ 收藏夹", navY, () => _isFavoritesView);
+                _navFavLabel = favEntry.Label;
+                navY -= navStep;
                 AddSidebarNavItem(sideObj.transform, font, "all", "全部视频", navY, () => _isMediaStoreView);
-                navY -= 66f;
-                AddSidebarNavItem(sideObj.transform, font, "movies", "Movies", navY, () => !_isMediaStoreView && _currentDirectory.EndsWith("/Movies"));
-                navY -= 66f;
-                AddSidebarNavItem(sideObj.transform, font, "download", "Download", navY, () => !_isMediaStoreView && _currentDirectory.EndsWith("/Download"));
-                navY -= 66f;
-                AddSidebarNavItem(sideObj.transform, font, "dcim", "DCIM 相册", navY, () => !_isMediaStoreView && _currentDirectory.EndsWith("/DCIM"));
-                navY -= 82f;
-                AddSidebarNavItem(sideObj.transform, font, "test", "内置测试图", navY, () => false);
+                navY -= navStep;
+                AddSidebarNavItem(sideObj.transform, font, "movies", "Movies", navY, () => !_isMediaStoreView && !_isFavoritesView && _currentDirectory.EndsWith("/Movies"));
+                navY -= navStep;
+                AddSidebarNavItem(sideObj.transform, font, "download", "Download", navY, () => !_isMediaStoreView && !_isFavoritesView && _currentDirectory.EndsWith("/Download"));
+                navY -= navStep;
+                AddSidebarNavItem(sideObj.transform, font, "dcim", "DCIM 相册", navY, () => !_isMediaStoreView && !_isFavoritesView && _currentDirectory.EndsWith("/DCIM"));
             }
             else
             {
-                AddSidebarNavItem(sideObj.transform, font, "root", "快捷与磁盘", navY, () => !_isMediaStoreView && _currentDirectory == "PC://Drives");
-                navY -= 66f;
-                AddSidebarNavItem(sideObj.transform, font, "movies", "Videos", navY, () => !_isMediaStoreView && _currentDirectory == Environment.GetFolderPath(Environment.SpecialFolder.MyVideos));
-                navY -= 66f;
-                AddSidebarNavItem(sideObj.transform, font, "download", "Downloads", navY, () => !_isMediaStoreView && _currentDirectory.EndsWith("Downloads", StringComparison.OrdinalIgnoreCase));
-                navY -= 66f;
+                AddSidebarNavItem(sideObj.transform, font, "root", "快捷与磁盘", navY,
+                    () => !_isMediaStoreView && !_isFavoritesView && _currentDirectory == VirtualDrivesPath);
+                navY -= navStep;
+                var favEntry = AddSidebarNavItem(sideObj.transform, font, "favorites", "★ 收藏夹", navY, () => _isFavoritesView);
+                _navFavLabel = favEntry.Label;
+                navY -= navStep;
                 AddSidebarNavItem(sideObj.transform, font, "all", "全部视频", navY, () => _isMediaStoreView);
-                navY -= 82f;
-                AddSidebarNavItem(sideObj.transform, font, "test", "内置测试图", navY, () => false);
+                navY -= navStep;
+                AddSidebarNavItem(sideObj.transform, font, "movies", "Videos", navY,
+                    () => !_isMediaStoreView && !_isFavoritesView && string.Equals(_currentDirectory, Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), StringComparison.OrdinalIgnoreCase));
+                navY -= navStep;
+                AddSidebarNavItem(sideObj.transform, font, "download", "Downloads", navY,
+                    () => !_isMediaStoreView && !_isFavoritesView && _currentDirectory.EndsWith("Downloads", StringComparison.OrdinalIgnoreCase));
             }
 
-            // Helpful scroll tip at sidebar bottom
-            var tipTxt = CreateText("ScrollTip", sideObj.transform, font, 16, TextAnchor.LowerLeft,
-                "扳机按住列表可拖动滚动\n摇杆上下也可平滑滚动\nB 键返回上级目录",
+            // Sidebar bottom divider + utility button
+            var sDivObj = new GameObject("SidebarDivider");
+            sDivObj.transform.SetParent(sideObj.transform, false);
+            _sidebarDividerImg = sDivObj.AddComponent<Image>();
+            _sidebarDividerImg.color = SpatialUISkin.DividerColor;
+            var sDivRt = sDivObj.GetComponent<RectTransform>();
+            sDivRt.anchorMin = new Vector2(0f, 0f);
+            sDivRt.anchorMax = new Vector2(1f, 0f);
+            sDivRt.offsetMin = new Vector2(20f, 150f);
+            sDivRt.offsetMax = new Vector2(-20f, 151.2f);
+
+            AddSidebarNavItem(sideObj.transform, font, "test", "内置测试图", 0f, () => false, anchorBottom: true, yFromBottom: 86f);
+
+            _tipText = CreateText("ScrollTip", sideObj.transform, font, 14, TextAnchor.LowerLeft,
+                "拖拽滚动 · 摇杆上下滚动\nB 返回上级 · ★ 收藏目录",
                 SpatialUISkin.TextSecondary);
-            tipTxt.lineSpacing = 1.35f;
-            var tipRt = tipTxt.GetComponent<RectTransform>();
+            _tipText.lineSpacing = 1.38f;
+            var tipRt = _tipText.GetComponent<RectTransform>();
             tipRt.anchorMin = new Vector2(0f, 0f);
             tipRt.anchorMax = new Vector2(1f, 0f);
             tipRt.pivot = new Vector2(0.5f, 0f);
-            tipRt.anchoredPosition = new Vector2(0f, 22f);
-            tipRt.sizeDelta = new Vector2(-36f, 90f);
+            tipRt.anchoredPosition = new Vector2(0f, 20f);
+            tipRt.sizeDelta = new Vector2(-40f, 52f);
 
             // 3. Right Content Pane
-            float contentLeft = 18f + SidebarWidth + 20f;
-            float contentRight = 22f;
+            float contentLeft = 18f + SidebarWidth + 24f;
+            float contentRight = 24f;
 
-            // 3a. Top Header Bar (Back Pill + Breadcrumb Path + Count Pill + Refresh + Close Circle)
+            // 3a. Header Row 1 (Back + Breadcrumb Path + Favorite Current + Refresh + Close)
             var headerObj = new GameObject("ContentHeader");
             headerObj.transform.SetParent(root, false);
             var hRt = headerObj.AddComponent<RectTransform>();
             hRt.anchorMin = new Vector2(0f, 1f);
             hRt.anchorMax = new Vector2(1f, 1f);
             hRt.pivot = new Vector2(0.5f, 1f);
-            hRt.offsetMin = new Vector2(contentLeft, -88f);
+            hRt.offsetMin = new Vector2(contentLeft, -76f);
             hRt.offsetMax = new Vector2(-contentRight, -20f);
 
-            AddHeaderActionButton(headerObj.transform, font, "back", "← 返回", new Vector2(0f, -10f), new Vector2(104f, 48f), isCircle: false, isDestructive: false);
+            AddHeaderActionButton(headerObj.transform, font, "back", "← 返回", new Vector2(0f, -6f), new Vector2(96f, 44f),
+                isCircle: false, isDestructive: false, anchorRight: false);
 
-            headerPathText = CreateText("HeaderPathText", headerObj.transform, font, 25, TextAnchor.MiddleLeft,
-                "<b>请选择视频</b>", SpatialUISkin.TextPrimary);
-            headerPathText.horizontalOverflow = HorizontalWrapMode.Wrap;
-            var hpRt = headerPathText.GetComponent<RectTransform>();
-            hpRt.anchorMin = new Vector2(0f, 0f);
-            hpRt.anchorMax = new Vector2(1f, 1f);
-            hpRt.offsetMin = new Vector2(120f, 4f);
-            hpRt.offsetMax = new Vector2(-248f, -4f);
+            headerPathText = CreateText("HeaderPathText", headerObj.transform, font, 24, TextAnchor.MiddleLeft,
+                "<b>快捷目录与本地磁盘</b>", SpatialUISkin.TextPrimary);
+            headerPathText.resizeTextForBestFit = true;
+            headerPathText.resizeTextMinSize = 16;
+            headerPathText.resizeTextMaxSize = 24;
+            headerPathText.verticalOverflow = VerticalWrapMode.Truncate;
+            _headerPathRect = headerPathText.GetComponent<RectTransform>();
+            _headerPathRect.anchorMin = new Vector2(0f, 0f);
+            _headerPathRect.anchorMax = new Vector2(1f, 1f);
+            _headerPathRect.offsetMin = new Vector2(112f, 2f);
+            _headerPathRect.offsetMax = new Vector2(-296f, -2f);
 
-            var countObj = new GameObject("CountPill");
-            countObj.transform.SetParent(headerObj.transform, false);
-            var cntRt = countObj.AddComponent<RectTransform>();
-            cntRt.anchorMin = new Vector2(1f, 0.5f);
-            cntRt.anchorMax = new Vector2(1f, 0.5f);
-            cntRt.pivot = new Vector2(1f, 0.5f);
-            cntRt.anchoredPosition = new Vector2(-124f, 0f);
-            cntRt.sizeDelta = new Vector2(108f, 38f);
-            SpatialUISkin.AddPill(countObj, new Color(1f, 1f, 1f, 0.12f), bordered: false);
-            _countPillText = CreateText("CountTxt", countObj.transform, font, 18, TextAnchor.MiddleCenter, "0 项", SpatialUISkin.TextSecondary);
-            StretchFull(_countPillText.GetComponent<RectTransform>());
+            var hdrFav = AddHeaderActionButton(headerObj.transform, font, "fav_current", "☆ 收藏", new Vector2(-164f, -6f), new Vector2(118f, 44f),
+                isCircle: false, isDestructive: false, anchorRight: true, isActive: () => IsRealBrowsableDirectory(_currentDirectory) && _favStore.IsFavorited(_currentDirectory));
+            _hdrFavLabel = hdrFav.Label;
+            _hdrFavRect = hdrFav.Rect;
 
-            AddHeaderActionButton(headerObj.transform, font, "refresh", "↻", new Vector2(-60f, -10f), new Vector2(48f, 48f), isCircle: true, isDestructive: false, anchorRight: true);
-            AddHeaderActionButton(headerObj.transform, font, "close", "×", new Vector2(0f, -10f), new Vector2(48f, 48f), isCircle: true, isDestructive: true, anchorRight: true);
+            var hdrTheme = AddHeaderActionButton(headerObj.transform, font, "theme", "", new Vector2(-108f, -6f), new Vector2(44f, 44f),
+                isCircle: true, isDestructive: false, anchorRight: true);
+            _hdrThemeIcon = AttachCenterIcon(hdrTheme.Rect, 24f, GetThemeIconSprite(), GetThemeIconTint());
+            hdrTheme.Icon = _hdrThemeIcon;
 
-            // Subtle hairline divider under header
+            AddHeaderActionButton(headerObj.transform, font, "refresh", "↻", new Vector2(-54f, -6f), new Vector2(44f, 44f),
+                isCircle: true, isDestructive: false, anchorRight: true);
+            AddHeaderActionButton(headerObj.transform, font, "close", "×", new Vector2(0f, -6f), new Vector2(44f, 44f),
+                isCircle: true, isDestructive: true, anchorRight: true);
+
+            // 3b. Header Row 2 (Utility Toolbar: Count + Sort Segmented Pills + Asc/Desc + List/Grid Segmented Pills)
+            var toolbarObj = new GameObject("ContentToolbar");
+            toolbarObj.transform.SetParent(root, false);
+            var tbRt = toolbarObj.AddComponent<RectTransform>();
+            tbRt.anchorMin = new Vector2(0f, 1f);
+            tbRt.anchorMax = new Vector2(1f, 1f);
+            tbRt.pivot = new Vector2(0.5f, 1f);
+            tbRt.offsetMin = new Vector2(contentLeft, -124f);
+            tbRt.offsetMax = new Vector2(-contentRight, -80f);
+
+            _countPillText = CreateText("CountTxt", toolbarObj.transform, font, 16, TextAnchor.MiddleLeft,
+                "0 项", SpatialUISkin.TextSecondary);
+            var cntRt = _countPillText.GetComponent<RectTransform>();
+            cntRt.anchorMin = new Vector2(0f, 0f);
+            cntRt.anchorMax = new Vector2(0.32f, 1f);
+            cntRt.offsetMin = new Vector2(4f, 0f);
+            cntRt.offsetMax = Vector2.zero;
+
+            // Segmented Sort Track (anchored right)
+            var sortTrackObj = new GameObject("SortSegmented");
+            sortTrackObj.transform.SetParent(toolbarObj.transform, false);
+            var stRt = sortTrackObj.AddComponent<RectTransform>();
+            stRt.anchorMin = new Vector2(1f, 0.5f);
+            stRt.anchorMax = new Vector2(1f, 0.5f);
+            stRt.pivot = new Vector2(1f, 0.5f);
+            stRt.anchoredPosition = new Vector2(-248f, 0f);
+            stRt.sizeDelta = new Vector2(228f, 38f);
+            _sortGroupBg = SpatialUISkin.AddPill(sortTrackObj, SpatialUISkin.SegmentedTrackBg, bordered: false);
+
+            AddToolbarButton(sortTrackObj.transform, font, "sort_name", "名称", new Vector2(4f, 3f), new Vector2(72f, 32f),
+                () => _sortField == BrowserSortField.Name);
+            AddToolbarButton(sortTrackObj.transform, font, "sort_time", "时间", new Vector2(78f, 3f), new Vector2(72f, 32f),
+                () => _sortField == BrowserSortField.Time);
+            AddToolbarButton(sortTrackObj.transform, font, "sort_size", "大小", new Vector2(152f, 3f), new Vector2(72f, 32f),
+                () => _sortField == BrowserSortField.Size);
+
+            // Sort Direction Pill
+            var dirBtn = AddToolbarAnchoredRight(toolbarObj.transform, font, "sort_dir", GetSortDirText(), new Vector2(-152f, 0f), new Vector2(86f, 38f));
+            _sortDirLabel = dirBtn.Label;
+
+            // Segmented View Mode Track (far right)
+            var viewTrackObj = new GameObject("ViewSegmented");
+            viewTrackObj.transform.SetParent(toolbarObj.transform, false);
+            var vtRt = viewTrackObj.AddComponent<RectTransform>();
+            vtRt.anchorMin = new Vector2(1f, 0.5f);
+            vtRt.anchorMax = new Vector2(1f, 0.5f);
+            vtRt.pivot = new Vector2(1f, 0.5f);
+            vtRt.anchoredPosition = new Vector2(0f, 0f);
+            vtRt.sizeDelta = new Vector2(142f, 38f);
+            _viewGroupBg = SpatialUISkin.AddPill(viewTrackObj, SpatialUISkin.SegmentedTrackBg, bordered: false);
+
+            AddToolbarButton(viewTrackObj.transform, font, "view_list", "列表", new Vector2(4f, 3f), new Vector2(66f, 32f),
+                () => _viewMode == BrowserViewMode.List);
+            AddToolbarButton(viewTrackObj.transform, font, "view_grid", "宫格", new Vector2(72f, 3f), new Vector2(66f, 32f),
+                () => _viewMode == BrowserViewMode.Grid);
+
+            // Hairline divider
             var divObj = new GameObject("HeaderDivider");
             divObj.transform.SetParent(root, false);
-            var divImg = divObj.AddComponent<Image>();
-            divImg.color = new Color(1f, 1f, 1f, 0.16f);
+            _headerDividerImg = divObj.AddComponent<Image>();
+            _headerDividerImg.color = SpatialUISkin.DividerColor;
             var divRt = divObj.GetComponent<RectTransform>();
             divRt.anchorMin = new Vector2(0f, 1f);
             divRt.anchorMax = new Vector2(1f, 1f);
-            divRt.offsetMin = new Vector2(contentLeft, -96f);
-            divRt.offsetMax = new Vector2(-contentRight, -94.5f);
+            divRt.offsetMin = new Vector2(contentLeft, -133f);
+            divRt.offsetMax = new Vector2(-contentRight, -131.8f);
 
-            // 3b. Smooth Scrollable List Viewport (with RectMask2D for crisp pixel-level clipping!)
+            // 3c. Smooth Scrollable Virtualized Viewport (supports List + 3-col Grid!)
             var vpObj = new GameObject("ScrollViewport");
             vpObj.transform.SetParent(root, false);
             _viewportRect = vpObj.AddComponent<RectTransform>();
             _viewportRect.anchorMin = new Vector2(0f, 0f);
             _viewportRect.anchorMax = new Vector2(1f, 1f);
-            _viewportRect.offsetMin = new Vector2(contentLeft, 100f);
-            _viewportRect.offsetMax = new Vector2(-contentRight - 28f, -108f);
+            _viewportRect.offsetMin = new Vector2(contentLeft, 102f);
+            _viewportRect.offsetMax = new Vector2(-contentRight - 22f, -144f);
             vpObj.AddComponent<RectMask2D>();
             listContainer = _viewportRect;
-            _viewportHeight = WindowHeight - 108f - 100f; // 632px
 
-            // Build virtualized smooth-scroll row pool (enough slots to cover viewport + 2 partial edge rows)
-            int poolCount = Mathf.CeilToInt(_viewportHeight / RowPitch) + 3;
+            _viewportWidth = WindowWidth - contentLeft - contentRight - 22f;
+            _viewportHeight = WindowHeight - 144f - 102f; // 614px
+
+            const int poolCount = 28;
             for (int i = 0; i < poolCount; i++)
-            {
-                _rowSlots.Add(CreateRowPoolSlot(_viewportRect, font, i));
-            }
+                _itemSlots.Add(CreateItemSlot(_viewportRect, font, i));
 
-            // 3c. Interactive Draggable Scrollbar on right edge of viewport
+            // 3d. Slim Draggable Scrollbar
             var sbTrackObj = new GameObject("ScrollbarTrack");
             sbTrackObj.transform.SetParent(root, false);
             _scrollbarTrackRect = sbTrackObj.AddComponent<RectTransform>();
             _scrollbarTrackRect.anchorMin = new Vector2(1f, 0f);
             _scrollbarTrackRect.anchorMax = new Vector2(1f, 1f);
             _scrollbarTrackRect.pivot = new Vector2(1f, 0.5f);
-            _scrollbarTrackRect.offsetMin = new Vector2(-contentRight - 14f, 104f);
-            _scrollbarTrackRect.offsetMax = new Vector2(-contentRight - 2f, -112f);
-            SpatialUISkin.AddPill(sbTrackObj, new Color(1f, 1f, 1f, 0.14f), bordered: false);
+            _scrollbarTrackRect.offsetMin = new Vector2(-contentRight - 10f, 106f);
+            _scrollbarTrackRect.offsetMax = new Vector2(-contentRight - 1f, -148f);
+            _scrollbarTrackBg = SpatialUISkin.AddPill(sbTrackObj, SpatialUISkin.ScrollbarTrack, bordered: false);
 
             var sbThumbObj = new GameObject("ScrollbarThumb");
             sbThumbObj.transform.SetParent(sbTrackObj.transform, false);
@@ -376,9 +562,9 @@ namespace PicoFoveatedSR
             _scrollbarThumbRect.pivot = new Vector2(0.5f, 1f);
             _scrollbarThumbRect.anchoredPosition = Vector2.zero;
             _scrollbarThumbRect.sizeDelta = new Vector2(0f, 120f);
-            _scrollbarThumbGraphic = SpatialUISkin.AddPill(sbThumbObj, new Color(1f, 1f, 1f, 0.72f), bordered: false);
+            _scrollbarThumbBg = SpatialUISkin.AddPill(sbThumbObj, SpatialUISkin.ScrollbarThumb, bordered: false);
 
-            // 3d. Compact Bottom Status & Mini-Player Bar
+            // 3e. Bottom Status / Mini-Player Bar
             _miniPlayerBarObj = new GameObject("BottomBar");
             _miniPlayerBarObj.transform.SetParent(root, false);
             var pbRt = _miniPlayerBarObj.AddComponent<RectTransform>();
@@ -386,34 +572,36 @@ namespace PicoFoveatedSR
             pbRt.anchorMax = new Vector2(1f, 0f);
             pbRt.pivot = new Vector2(0.5f, 0f);
             pbRt.offsetMin = new Vector2(contentLeft, 20f);
-            pbRt.offsetMax = new Vector2(-contentRight, 86f);
-            SpatialUISkin.AddGlassCard(_miniPlayerBarObj, new Color(1f, 1f, 1f, 0.08f), radiusPx: 22f, borderPx: 1.0f, rimAlpha: 0.22f);
+            pbRt.offsetMax = new Vector2(-contentRight, 88f);
+            _miniBarBg = SpatialUISkin.AddGlassCard(_miniPlayerBarObj, SpatialUISkin.MiniBarSurface, radiusPx: 20f, borderPx: 1.0f, rimAlpha: 0.22f, topSheen: 0.08f);
 
-            playbackInfoText = CreateText("PlaybackInfo", _miniPlayerBarObj.transform, font, 19, TextAnchor.MiddleLeft,
-                "请选择上方任意视频开始播放", SpatialUISkin.TextPrimary);
+            playbackInfoText = CreateText("PlaybackInfo", _miniPlayerBarObj.transform, font, 18, TextAnchor.MiddleLeft,
+                "请选择上方任意文件夹或视频文件开始播放", SpatialUISkin.TextPrimary);
             var piRt = playbackInfoText.GetComponent<RectTransform>();
             piRt.anchorMin = new Vector2(0f, 0.5f);
             piRt.anchorMax = new Vector2(1f, 1f);
             piRt.offsetMin = new Vector2(20f, 0f);
             piRt.offsetMax = new Vector2(-20f, -4f);
 
-            statusHintText = CreateText("StatusHint", _miniPlayerBarObj.transform, font, 16, TextAnchor.MiddleLeft,
-                "支持扳机拖动滚动 · 摇杆上下滚动 · 右手扳机/A 播放 · B 返回", SpatialUISkin.TextSecondary);
+            statusHintText = CreateText("StatusHint", _miniPlayerBarObj.transform, font, 15, TextAnchor.MiddleLeft,
+                "支持列表/宫格切换 · 按名称/时间/大小排序 · 移动硬盘自动重连", SpatialUISkin.TextSecondary);
             var shRt = statusHintText.GetComponent<RectTransform>();
             shRt.anchorMin = new Vector2(0f, 0f);
             shRt.anchorMax = new Vector2(1f, 0.5f);
             shRt.offsetMin = new Vector2(20f, 4f);
             shRt.offsetMax = new Vector2(-20f, 0f);
 
-            // Slim scrub track at very bottom of mini-bar (visible only when a video is playing)
             var trackObj = new GameObject("MiniTrack");
             trackObj.transform.SetParent(_miniPlayerBarObj.transform, false);
             playbackTrackRect = trackObj.AddComponent<RectTransform>();
             playbackTrackRect.anchorMin = new Vector2(0f, 0f);
             playbackTrackRect.anchorMax = new Vector2(1f, 0f);
-            playbackTrackRect.offsetMin = new Vector2(20f, 10f);
+            playbackTrackRect.offsetMin = new Vector2(20f, 11f);
             playbackTrackRect.offsetMax = new Vector2(-20f, 18f);
-            SpatialUISkin.AddPill(trackObj, SpatialUISkin.TrackBg, bordered: false);
+            _playbackTrackBg = SpatialUISkin.AddPill(trackObj, SpatialUISkin.TrackBg, bordered: false);
+
+            // Default hidden until a real video is playing (never overlaps statusHintText!)
+            trackObj.SetActive(false);
 
             var fillObj = new GameObject("MiniFill");
             fillObj.transform.SetParent(trackObj.transform, false);
@@ -422,7 +610,7 @@ namespace PicoFoveatedSR
             fillRt.anchorMax = new Vector2(0f, 1f);
             fillRt.offsetMin = Vector2.zero;
             fillRt.offsetMax = Vector2.zero;
-            _playbackFillGraphic = SpatialUISkin.AddPill(fillObj, SpatialUISkin.TrackFill, bordered: false);
+            _playbackFillBg = SpatialUISkin.AddPill(fillObj, SpatialUISkin.TrackFill, bordered: false);
 
             var knobObj = new GameObject("MiniKnob");
             knobObj.transform.SetParent(trackObj.transform, false);
@@ -430,34 +618,46 @@ namespace PicoFoveatedSR
             playbackKnobRect.anchorMin = new Vector2(0f, 0.5f);
             playbackKnobRect.anchorMax = new Vector2(0f, 0.5f);
             playbackKnobRect.sizeDelta = new Vector2(16f, 16f);
-            SpatialUISkin.AddCircle(knobObj, Color.white, bordered: false);
+            _playbackKnobBg = SpatialUISkin.AddCircle(knobObj, Color.white, bordered: true);
         }
 
-        private void AddSidebarNavItem(Transform parent, Font font, string tag, string label, float yPos, Func<bool> isActive)
+        private UIButtonEntry AddSidebarNavItem(
+            Transform parent, Font font, string tag, string label, float yPos, Func<bool> isActive,
+            bool anchorBottom = false, float yFromBottom = 0f)
         {
             var obj = new GameObject($"Nav_{tag}");
             obj.transform.SetParent(parent, false);
             var rt = obj.AddComponent<RectTransform>();
-            rt.anchorMin = new Vector2(0f, 1f);
-            rt.anchorMax = new Vector2(1f, 1f);
-            rt.pivot = new Vector2(0.5f, 1f);
-            rt.anchoredPosition = new Vector2(0f, yPos);
-            rt.sizeDelta = new Vector2(-28f, 54f);
+            if (anchorBottom)
+            {
+                rt.anchorMin = new Vector2(0f, 0f);
+                rt.anchorMax = new Vector2(1f, 0f);
+                rt.pivot = new Vector2(0.5f, 0f);
+                rt.anchoredPosition = new Vector2(0f, yFromBottom);
+            }
+            else
+            {
+                rt.anchorMin = new Vector2(0f, 1f);
+                rt.anchorMax = new Vector2(1f, 1f);
+                rt.pivot = new Vector2(0.5f, 1f);
+                rt.anchoredPosition = new Vector2(0f, yPos);
+            }
+            rt.sizeDelta = new Vector2(-28f, 48f);
 
-            var bg = SpatialUISkin.AddPill(obj, SpatialUISkin.GhostIdle, bordered: false);
+            var bg = SpatialUISkin.AddGlassCard(obj, SpatialUISkin.GhostIdle, radiusPx: 14f, borderPx: 0f, rimAlpha: 0f, topSheen: 0f);
             var btn = obj.AddComponent<Button>();
             btn.targetGraphic = bg;
             btn.transition = Selectable.Transition.None;
             btn.onClick.AddListener(() => OpenShortcut(tag));
 
-            var txt = CreateText("Label", obj.transform, font, 21, TextAnchor.MiddleLeft, label, SpatialUISkin.TextPrimary);
+            var txt = CreateText("Label", obj.transform, font, 19, TextAnchor.MiddleLeft, label, SpatialUISkin.TextPrimary);
             var trt = txt.GetComponent<RectTransform>();
             trt.anchorMin = Vector2.zero;
             trt.anchorMax = Vector2.one;
-            trt.offsetMin = new Vector2(22f, 0f);
+            trt.offsetMin = new Vector2(18f, 0f);
             trt.offsetMax = new Vector2(-14f, 0f);
 
-            _navButtons.Add(new NavButtonEntry
+            var entry = new UIButtonEntry
             {
                 Tag = tag,
                 Button = btn,
@@ -465,12 +665,14 @@ namespace PicoFoveatedSR
                 Label = txt,
                 Rect = rt,
                 IsActive = isActive
-            });
+            };
+            _navButtons.Add(entry);
+            return entry;
         }
 
-        private void AddHeaderActionButton(
+        private UIButtonEntry AddHeaderActionButton(
             Transform parent, Font font, string tag, string label, Vector2 pos, Vector2 size,
-            bool isCircle, bool isDestructive, bool anchorRight = false)
+            bool isCircle, bool isDestructive, bool anchorRight, Func<bool> isActive = null)
         {
             var obj = new GameObject($"Hdr_{tag}");
             obj.transform.SetParent(parent, false);
@@ -492,13 +694,84 @@ namespace PicoFoveatedSR
             btn.onClick.AddListener(() =>
             {
                 if (tag == "back") NavigateBackOrClose();
+                else if (tag == "fav_current") ToggleFavoriteOnPath(_currentDirectory);
                 else OpenShortcut(tag);
             });
 
-            var txt = CreateText("Label", obj.transform, font, isCircle ? 26 : 20, TextAnchor.MiddleCenter, label, SpatialUISkin.TextPrimary);
+            var txt = CreateText("Label", obj.transform, font, isCircle ? 23 : 18, TextAnchor.MiddleCenter, label,
+                isDestructive ? SpatialUISkin.DestructiveText : SpatialUISkin.TextPrimary);
             StretchFull(txt.GetComponent<RectTransform>());
 
-            _headerButtons.Add(new NavButtonEntry
+            var entry = new UIButtonEntry
+            {
+                Tag = tag,
+                Button = btn,
+                Bg = bg,
+                Label = txt,
+                Rect = rt,
+                IsActive = isActive,
+                IsDestructive = isDestructive
+            };
+            _headerButtons.Add(entry);
+            return entry;
+        }
+
+        private UIButtonEntry AddToolbarButton(
+            Transform parent, Font font, string tag, string label, Vector2 posLeft, Vector2 size, Func<bool> isActive)
+        {
+            var obj = new GameObject($"Tb_{tag}");
+            obj.transform.SetParent(parent, false);
+            var rt = obj.AddComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0f, 0f);
+            rt.anchorMax = new Vector2(0f, 0f);
+            rt.pivot = new Vector2(0f, 0f);
+            rt.anchoredPosition = posLeft;
+            rt.sizeDelta = size;
+
+            var bg = SpatialUISkin.AddPill(obj, Color.clear, bordered: false);
+            var btn = obj.AddComponent<Button>();
+            btn.targetGraphic = bg;
+            btn.transition = Selectable.Transition.None;
+            btn.onClick.AddListener(() => HandleToolbarAction(tag));
+
+            var txt = CreateText("Label", obj.transform, font, 16, TextAnchor.MiddleCenter, label, SpatialUISkin.TextPrimary);
+            StretchFull(txt.GetComponent<RectTransform>());
+
+            var entry = new UIButtonEntry
+            {
+                Tag = tag,
+                Button = btn,
+                Bg = bg,
+                Label = txt,
+                Rect = rt,
+                IsActive = isActive
+            };
+            _toolbarButtons.Add(entry);
+            return entry;
+        }
+
+        private UIButtonEntry AddToolbarAnchoredRight(
+            Transform parent, Font font, string tag, string label, Vector2 posRight, Vector2 size)
+        {
+            var obj = new GameObject($"Tb_{tag}");
+            obj.transform.SetParent(parent, false);
+            var rt = obj.AddComponent<RectTransform>();
+            rt.anchorMin = new Vector2(1f, 0.5f);
+            rt.anchorMax = new Vector2(1f, 0.5f);
+            rt.pivot = new Vector2(1f, 0.5f);
+            rt.anchoredPosition = posRight;
+            rt.sizeDelta = size;
+
+            var bg = SpatialUISkin.AddPill(obj, SpatialUISkin.PillIdle, bordered: true);
+            var btn = obj.AddComponent<Button>();
+            btn.targetGraphic = bg;
+            btn.transition = Selectable.Transition.None;
+            btn.onClick.AddListener(() => HandleToolbarAction(tag));
+
+            var txt = CreateText("Label", obj.transform, font, 16, TextAnchor.MiddleCenter, label, SpatialUISkin.TextPrimary);
+            StretchFull(txt.GetComponent<RectTransform>());
+
+            var entry = new UIButtonEntry
             {
                 Tag = tag,
                 Button = btn,
@@ -506,64 +779,67 @@ namespace PicoFoveatedSR
                 Label = txt,
                 Rect = rt,
                 IsActive = () => false
-            });
+            };
+            _toolbarButtons.Add(entry);
+            return entry;
         }
 
-        private RowPoolSlot CreateRowPoolSlot(Transform parent, Font font, int slotIdx)
+        private ItemSlot CreateItemSlot(Transform parent, Font font, int slotIdx)
         {
-            var obj = new GameObject($"RowSlot_{slotIdx}");
+            var obj = new GameObject($"ItemSlot_{slotIdx}");
             obj.transform.SetParent(parent, false);
             var rt = obj.AddComponent<RectTransform>();
             rt.anchorMin = new Vector2(0f, 1f);
-            rt.anchorMax = new Vector2(1f, 1f);
-            rt.pivot = new Vector2(0.5f, 1f);
-            rt.sizeDelta = new Vector2(-4f, RowHeight);
+            rt.anchorMax = new Vector2(0f, 1f);
+            rt.pivot = new Vector2(0f, 1f);
+            rt.sizeDelta = new Vector2(_viewportWidth, ListCardHeight);
 
-            var bg = SpatialUISkin.AddGlassCard(obj, RowNormalColor, radiusPx: 20f, borderPx: 1.1f, rimAlpha: 0.22f);
+            var bg = SpatialUISkin.AddGlassCard(obj, SpatialUISkin.CardIdle, radiusPx: 18f, borderPx: 1.0f, rimAlpha: 0.22f, topSheen: 0.08f);
             var btn = obj.AddComponent<Button>();
             btn.targetGraphic = bg;
             btn.transition = Selectable.Transition.None;
 
-            // Left rounded type badge pill (Folder / Video / Drive / Test)
-            var badgeObj = new GameObject("Badge");
-            badgeObj.transform.SetParent(obj.transform, false);
-            var badgeRt = badgeObj.AddComponent<RectTransform>();
-            badgeRt.anchorMin = new Vector2(0f, 0.5f);
-            badgeRt.anchorMax = new Vector2(0f, 0.5f);
-            badgeRt.pivot = new Vector2(0f, 0.5f);
-            badgeRt.anchoredPosition = new Vector2(16f, 0f);
-            badgeRt.sizeDelta = new Vector2(68f, 36f);
-            var badgeBg = SpatialUISkin.AddPill(badgeObj, SpatialUISkin.BadgeFolderBg, bordered: false);
-            var badgeLbl = CreateText("BadgeTxt", badgeObj.transform, font, 17, TextAnchor.MiddleCenter, "目录", Color.white);
-            StretchFull(badgeLbl.GetComponent<RectTransform>());
+            // Vector SDF Icon (layered folder / video / SSD / test chart)
+            var iconObj = new GameObject("Icon");
+            iconObj.transform.SetParent(obj.transform, false);
+            var iconRt = iconObj.AddComponent<RectTransform>();
+            var iconImg = iconObj.AddComponent<Image>();
+            iconImg.preserveAspect = true;
+            iconImg.raycastTarget = false;
+            iconImg.sprite = SpatialUIIcons.Folder;
 
-            // Main filename/folder title
-            var titleLbl = CreateText("Title", obj.transform, font, 23, TextAnchor.MiddleLeft, "", SpatialUISkin.TextPrimary);
-            titleLbl.horizontalOverflow = HorizontalWrapMode.Overflow;
+            // Title
+            var titleLbl = CreateText("Title", obj.transform, font, 19, TextAnchor.MiddleLeft, "", SpatialUISkin.TextPrimary);
+            titleLbl.verticalOverflow = VerticalWrapMode.Truncate;
             var titleRt = titleLbl.GetComponent<RectTransform>();
-            titleRt.anchorMin = new Vector2(0f, 0f);
-            titleRt.anchorMax = new Vector2(1f, 1f);
-            titleRt.offsetMin = new Vector2(98f, 4f);
-            titleRt.offsetMax = new Vector2(-150f, -4f);
 
-            // Right-aligned file size / meta text
-            var metaLbl = CreateText("Meta", obj.transform, font, 19, TextAnchor.MiddleRight, "", SpatialUISkin.TextSecondary);
+            // Secondary meta (size + date or volume status)
+            var metaLbl = CreateText("Meta", obj.transform, font, 15, TextAnchor.MiddleRight, "", SpatialUISkin.TextSecondary);
+            metaLbl.verticalOverflow = VerticalWrapMode.Truncate;
             var metaRt = metaLbl.GetComponent<RectTransform>();
-            metaRt.anchorMin = new Vector2(1f, 0f);
-            metaRt.anchorMax = new Vector2(1f, 1f);
-            metaRt.pivot = new Vector2(1f, 0.5f);
-            metaRt.offsetMin = new Vector2(-146f, 4f);
-            metaRt.offsetMax = new Vector2(-20f, -4f);
 
-            var slot = new RowPoolSlot
+            // Inline Favorite Star button
+            var starObj = new GameObject("StarBtn");
+            starObj.transform.SetParent(obj.transform, false);
+            var starRt = starObj.AddComponent<RectTransform>();
+            var starBg = SpatialUISkin.AddCircle(starObj, SpatialUISkin.GhostIdle, bordered: false);
+            var starLbl = CreateText("StarTxt", starObj.transform, font, 20, TextAnchor.MiddleCenter, "☆", SpatialUISkin.TextSecondary);
+            StretchFull(starLbl.GetComponent<RectTransform>());
+
+            var slot = new ItemSlot
             {
                 Root = obj,
                 Rect = rt,
                 Bg = bg,
-                BadgeBg = badgeBg,
-                BadgeLabel = badgeLbl,
+                IconRect = iconRt,
+                IconImage = iconImg,
+                TitleRect = titleRt,
                 TitleLabel = titleLbl,
+                MetaRect = metaRt,
                 MetaLabel = metaLbl,
+                StarRect = starRt,
+                StarBg = starBg,
+                StarLabel = starLbl,
                 Button = btn
             };
             btn.onClick.AddListener(() =>
@@ -574,9 +850,143 @@ namespace PicoFoveatedSR
                     ActivateEntry(slot.BoundEntryIndex);
                 }
             });
+            ApplySlotGeometry(slot, _viewMode, 240f);
             obj.SetActive(false);
             return slot;
         }
+
+        private void ApplySlotGeometry(ItemSlot slot, BrowserViewMode mode, float gridCardW)
+        {
+            slot.AppliedMode = mode;
+            if (mode == BrowserViewMode.List)
+            {
+                slot.Bg.Configure(SpatialShapeKind.RoundedCard, SpatialUISkin.CardIdle, 16f, 1.0f, 0.20f, 0.06f);
+
+                slot.IconRect.anchorMin = new Vector2(0f, 0.5f);
+                slot.IconRect.anchorMax = new Vector2(0f, 0.5f);
+                slot.IconRect.pivot = new Vector2(0f, 0.5f);
+                slot.IconRect.anchoredPosition = new Vector2(16f, 0f);
+                slot.IconRect.sizeDelta = new Vector2(40f, 34f);
+
+                slot.TitleRect.anchorMin = new Vector2(0f, 0f);
+                slot.TitleRect.anchorMax = new Vector2(1f, 1f);
+                slot.TitleRect.offsetMin = new Vector2(70f, 4f);
+                slot.TitleRect.offsetMax = new Vector2(-404f, -4f);
+                slot.TitleLabel.fontSize = 19;
+                slot.TitleLabel.alignment = TextAnchor.MiddleLeft;
+                slot.TitleLabel.horizontalOverflow = HorizontalWrapMode.Overflow;
+                slot.TitleLabel.lineSpacing = 1.0f;
+
+                slot.MetaRect.anchorMin = new Vector2(1f, 0f);
+                slot.MetaRect.anchorMax = new Vector2(1f, 1f);
+                slot.MetaRect.offsetMin = new Vector2(-396f, 4f);
+                slot.MetaRect.offsetMax = new Vector2(-58f, -4f);
+                slot.MetaLabel.fontSize = 15;
+                slot.MetaLabel.alignment = TextAnchor.MiddleRight;
+                slot.MetaLabel.horizontalOverflow = HorizontalWrapMode.Overflow;
+
+                slot.StarRect.anchorMin = new Vector2(1f, 0.5f);
+                slot.StarRect.anchorMax = new Vector2(1f, 0.5f);
+                slot.StarRect.pivot = new Vector2(1f, 0.5f);
+                slot.StarRect.anchoredPosition = new Vector2(-12f, 0f);
+                slot.StarRect.sizeDelta = new Vector2(36f, 36f);
+                slot.StarLabel.fontSize = 20;
+            }
+            else
+            {
+                // Card-free floating folder / video icon grid (hover/selection halo only!)
+                slot.Bg.Configure(SpatialShapeKind.RoundedCard, Color.clear, 22f, 0f, 0f, 0f);
+
+                slot.IconRect.anchorMin = new Vector2(0.5f, 1f);
+                slot.IconRect.anchorMax = new Vector2(0.5f, 1f);
+                slot.IconRect.pivot = new Vector2(0.5f, 1f);
+                slot.IconRect.anchoredPosition = new Vector2(0f, -10f);
+                slot.IconRect.sizeDelta = new Vector2(114f, 97f);
+
+                slot.StarRect.anchorMin = new Vector2(1f, 1f);
+                slot.StarRect.anchorMax = new Vector2(1f, 1f);
+                slot.StarRect.pivot = new Vector2(1f, 1f);
+                slot.StarRect.anchoredPosition = new Vector2(-18f, -10f);
+                slot.StarRect.sizeDelta = new Vector2(32f, 32f);
+                slot.StarLabel.fontSize = 18;
+
+                slot.TitleRect.anchorMin = new Vector2(0f, 0f);
+                slot.TitleRect.anchorMax = new Vector2(1f, 0f);
+                slot.TitleRect.offsetMin = new Vector2(8f, 26f);
+                slot.TitleRect.offsetMax = new Vector2(-8f, 80f);
+                slot.TitleLabel.fontSize = 15;
+                slot.TitleLabel.alignment = TextAnchor.UpperCenter;
+                slot.TitleLabel.horizontalOverflow = HorizontalWrapMode.Wrap;
+                slot.TitleLabel.lineSpacing = 1.08f;
+
+                slot.MetaRect.anchorMin = new Vector2(0f, 0f);
+                slot.MetaRect.anchorMax = new Vector2(1f, 0f);
+                slot.MetaRect.offsetMin = new Vector2(8f, 6f);
+                slot.MetaRect.offsetMax = new Vector2(-8f, 28f);
+                slot.MetaLabel.fontSize = 13;
+                slot.MetaLabel.alignment = TextAnchor.MiddleCenter;
+                slot.MetaLabel.horizontalOverflow = HorizontalWrapMode.Overflow;
+            }
+        }
+
+        private void ApplyThemeColors()
+        {
+            if (_shellBg != null) _shellBg.color = SpatialUISkin.GlassWindowSurface;
+            if (_sidebarBg != null) _sidebarBg.color = SpatialUISkin.GlassSidebarSurface;
+            if (_miniBarBg != null) _miniBarBg.color = SpatialUISkin.MiniBarSurface;
+            if (_sortGroupBg != null) _sortGroupBg.color = SpatialUISkin.SegmentedTrackBg;
+            if (_viewGroupBg != null) _viewGroupBg.color = SpatialUISkin.SegmentedTrackBg;
+            if (_scrollbarTrackBg != null) _scrollbarTrackBg.color = SpatialUISkin.ScrollbarTrack;
+            if (_playbackTrackBg != null) _playbackTrackBg.color = SpatialUISkin.TrackBg;
+            if (_playbackFillBg != null) _playbackFillBg.color = SpatialUISkin.TrackFill;
+            if (_playbackKnobBg != null) _playbackKnobBg.color = Color.white;
+            if (_headerDividerImg != null) _headerDividerImg.color = SpatialUISkin.DividerColor;
+            if (_sidebarDividerImg != null) _sidebarDividerImg.color = SpatialUISkin.DividerColor;
+
+            if (_brandTitleText != null) _brandTitleText.color = SpatialUISkin.TextPrimary;
+            if (_brandSubText != null) _brandSubText.color = SpatialUISkin.TextSecondary;
+            if (_sectionLocText != null) _sectionLocText.color = SpatialUISkin.TextSecondary;
+            if (_tipText != null) _tipText.color = SpatialUISkin.TextSecondary;
+            if (headerPathText != null) headerPathText.color = SpatialUISkin.TextPrimary;
+            if (_countPillText != null) _countPillText.color = SpatialUISkin.TextSecondary;
+            if (playbackInfoText != null) playbackInfoText.color = SpatialUISkin.TextPrimary;
+            if (statusHintText != null) statusHintText.color = SpatialUISkin.TextSecondary;
+            if (_hdrThemeIcon != null)
+            {
+                _hdrThemeIcon.sprite = GetThemeIconSprite();
+                _hdrThemeIcon.color = GetThemeIconTint();
+            }
+
+            for (int i = 0; i < _itemSlots.Count; i++)
+            {
+                var s = _itemSlots[i];
+                if (s.BoundEntryIndex >= 0 && s.BoundEntryIndex < _entries.Count)
+                    BindItemSlot(s, s.BoundEntryIndex);
+            }
+            RefreshInteractiveColors();
+        }
+
+        private static Sprite GetThemeIconSprite() => SpatialUISkin.IsDarkTheme ? SpatialUIIcons.Moon : SpatialUIIcons.Sun;
+        private static Color GetThemeIconTint() => SpatialUISkin.TextPrimary;
+
+        private static Image AttachCenterIcon(RectTransform parent, float sizePx, Sprite sprite, Color tint)
+        {
+            var iconObj = new GameObject("Icon");
+            iconObj.transform.SetParent(parent, false);
+            var rt = iconObj.AddComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.sizeDelta = new Vector2(sizePx, sizePx);
+            var img = iconObj.AddComponent<Image>();
+            img.sprite = sprite;
+            img.color = tint;
+            img.preserveAspect = true;
+            img.raycastTarget = false;
+            return img;
+        }
+
+        private string GetSortDirText() => _sortAscending ? "↑ 升序" : "↓ 降序";
 
         private static Text CreateText(string name, Transform parent, Font font, int size, TextAnchor align, string content, Color color)
         {
@@ -602,7 +1012,14 @@ namespace PicoFoveatedSR
 
         private void Start()
         {
-            Debug.Log("[FileBrowser] Start() entering...");
+            _lastDriveSignature = ComputeDriveSignature();
+            _favStore.RequestAsyncRefresh(_ =>
+            {
+                UpdateFavoriteCountBadge();
+                if (_isFavoritesView) OpenFavoritesView();
+            });
+            RefreshMountedVolumesSnapshot();
+
             if (Application.platform == RuntimePlatform.Android)
             {
                 OpenAndroidStartFolder();
@@ -628,7 +1045,162 @@ namespace PicoFoveatedSR
                 _pendingInitialXrPlace = true;
                 _initialPlaceElapsed = 0f;
             }
-            Debug.Log($"[FileBrowser] Start() complete (open={openOnStart}, entries={_entries.Count}, dir={_currentDirectory})");
+        }
+
+        private void RefreshMountedVolumesSnapshot()
+        {
+            _favStore.QueryMountedVolumesAsync(vols =>
+            {
+                _cachedVolumes = vols ?? new List<MountedVolumeInfo>();
+                if (!_isMediaStoreView && !_isFavoritesView &&
+                    (_currentDirectory == VirtualDrivesPath || (Application.platform == RuntimePlatform.Android && _currentDirectory == "/sdcard")))
+                {
+                    if (Application.platform == RuntimePlatform.Android)
+                        PopulateAndroidRootVolumesIntoEntries();
+                    else
+                        EnrichPcDriveLabelsFromSnapshot();
+                }
+            });
+        }
+
+        private void EnrichPcDriveLabelsFromSnapshot()
+        {
+            bool changed = false;
+            for (int i = 0; i < _entries.Count; i++)
+            {
+                if (!_entries[i].IsDrive) continue;
+                var e = _entries[i];
+                for (int j = 0; j < _cachedVolumes.Count; j++)
+                {
+                    var v = _cachedVolumes[j];
+                    if (!v.IsReady || !string.Equals(v.RootPath, e.FullPath, StringComparison.OrdinalIgnoreCase)) continue;
+                    string drv = v.RootPath.TrimEnd('\\');
+                    string newName = string.IsNullOrEmpty(v.VolumeLabel) ? $"本地磁盘 {drv}" : $"{v.VolumeLabel} ({drv})";
+                    string newMeta = v.IsRemovable ? "可移动盘" : (drv.Equals("C:", StringComparison.OrdinalIgnoreCase) ? "系统磁盘" : "本地/外置盘");
+                    e.DisplayName = newName;
+                    e.MetaText = newMeta;
+                    e.IsRemovableDrive = v.IsRemovable;
+                    _entries[i] = e;
+                    changed = true;
+                    break;
+                }
+            }
+            if (changed) UpdateListUI();
+        }
+
+        private void PopulateAndroidRootVolumesIntoEntries()
+        {
+            bool added = false;
+            for (int i = 0; i < _cachedVolumes.Count; i++)
+            {
+                var v = _cachedVolumes[i];
+                if (!v.IsReady || string.IsNullOrEmpty(v.AndroidVolumeId)) continue;
+                bool exists = false;
+                for (int j = 0; j < _entries.Count; j++)
+                {
+                    if (string.Equals(_entries[j].FullPath, v.RootPath, StringComparison.Ordinal))
+                    { exists = true; break; }
+                }
+                if (exists) continue;
+                _entries.Insert(Mathf.Min(1, _entries.Count), new FileEntry
+                {
+                    DisplayName = $"外置存储 ({v.AndroidVolumeId})",
+                    FullPath = v.RootPath,
+                    MetaText = "USB / SD 卡",
+                    IsDirectory = true,
+                    IsDrive = true,
+                    IsRemovableDrive = true
+                });
+                added = true;
+            }
+            if (added) UpdateListUI();
+        }
+
+        private void ShowToast(string message, float duration = 3.2f)
+        {
+            _toastText = message ?? "";
+            _toastUntilTime = Time.unscaledTime + duration;
+            UpdatePlaybackBarUI();
+        }
+
+        private void UpdateFavoriteCountBadge()
+        {
+            if (_navFavLabel != null)
+            {
+                int c = _favStore != null ? _favStore.Count : 0;
+                _navFavLabel.text = c > 0 ? $"★ 收藏夹  ({c})" : "★ 收藏夹";
+            }
+        }
+
+        private static bool IsRealBrowsableDirectory(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            return !path.StartsWith("PC://") && !path.StartsWith("MediaStore://") && !path.StartsWith("Favorites://");
+        }
+
+        private void ToggleFavoriteOnPath(string path)
+        {
+            if (!IsRealBrowsableDirectory(path)) return;
+            _favStore.ToggleFavoriteAsync(path, (isNowFav, msg) =>
+            {
+                UpdateFavoriteCountBadge();
+                ShowToast(msg);
+                if (_isFavoritesView)
+                    PopulateFavoritesFromCache();
+                else
+                    UpdateListUI();
+            });
+        }
+
+        public void OpenFavoritesView()
+        {
+            _isMediaStoreView = false;
+            _isFavoritesView = true;
+            _currentDirectory = VirtualFavoritesPath;
+            PopulateFavoritesFromCache();
+            _favStore.RequestAsyncRefresh(resolved =>
+            {
+                UpdateFavoriteCountBadge();
+                if (_isFavoritesView)
+                    PopulateFavoritesFromCache();
+            });
+        }
+
+        private void PopulateFavoritesFromCache()
+        {
+            _entries.Clear();
+            var list = _favStore.CachedResolved;
+            int onlineCount = 0;
+            int offlineCount = 0;
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                var item = list[i];
+                if (item.IsOnline) onlineCount++; else offlineCount++;
+                _entries.Add(new FileEntry
+                {
+                    DisplayName = item.Record.displayName,
+                    FullPath = item.ResolvedPath,
+                    MetaText = item.IsOnline ? (item.DriveLetterRebound ? "已重连" : "可用") : "已断开",
+                    SubMetaText = item.StatusSubtitle,
+                    LastWriteUtcTicks = item.Record.addedUtcTicks,
+                    IsDirectory = true,
+                    IsDrive = false,
+                    IsRemovableDrive = item.Record.isRemovable,
+                    IsFavoriteItem = true,
+                    FavoriteId = item.Record.id,
+                    IsOffline = !item.IsOnline
+                });
+            }
+
+            SortEntriesInPlace();
+            ResetScrollAndRefresh();
+            if (_countPillText != null)
+            {
+                if (list.Count == 0) _countPillText.text = "0 个收藏 · 在目录点 ☆ 可收藏";
+                else if (offlineCount > 0) _countPillText.text = $"{onlineCount} 个可用 · {offlineCount} 个已断开";
+                else _countPillText.text = $"{onlineCount} 个收藏文件夹";
+            }
         }
 
         private void OpenAndroidStartFolder()
@@ -649,11 +1221,13 @@ namespace PicoFoveatedSR
             {
                 _androidPermissionWasMissing = false;
                 OpenDirectory("/sdcard");
+                PopulateAndroidRootVolumesIntoEntries();
                 return;
             }
 
             _androidPermissionWasMissing = true;
             _isMediaStoreView = false;
+            _isFavoritesView = false;
             _currentDirectory = "/sdcard";
             _entries.Clear();
 
@@ -672,7 +1246,7 @@ namespace PicoFoveatedSR
             _entries.Add(new FileEntry
             {
                 DisplayName = "扫描头显全部视频 (MediaStore)",
-                FullPath = "MediaStore://Videos",
+                FullPath = VirtualMediaStorePath,
                 MetaText = "媒体库",
                 IsDirectory = true
             });
@@ -683,6 +1257,8 @@ namespace PicoFoveatedSR
                 MetaText = "测试图",
                 IsBuiltInChart = true
             });
+            PopulateAndroidRootVolumesIntoEntries();
+            SortEntriesInPlace();
             ResetScrollAndRefresh();
         }
 
@@ -714,22 +1290,37 @@ namespace PicoFoveatedSR
             _laserLine.startWidth = 0.0024f;
             _laserLine.endWidth = 0.0012f;
             _laserLine.useWorldSpace = true;
-            _laserLine.material = XRControllerInput.CreateLaserMaterial(new Color(0.95f, 0.98f, 1.0f, 0.78f));
-            _laserLine.startColor = new Color(0.95f, 0.98f, 1.0f, 0.78f);
-            _laserLine.endColor = new Color(1.00f, 1.00f, 1.00f, 0.95f);
+            _laserLine.material = XRControllerInput.CreateLaserMaterial(SpatialUISkin.LaserStart);
             _laserLine.enabled = false;
             laserObj.SetActive(false);
 
             _hitCursorDot = GameObject.CreatePrimitive(PrimitiveType.Sphere);
             _hitCursorDot.name = "BrowserLaserCursorDot";
-            _hitCursorDot.transform.localScale = Vector3.one * 0.013f;
+            _hitCursorDot.transform.localScale = Vector3.one * 0.012f;
             var col = _hitCursorDot.GetComponent<Collider>();
             if (col != null) Destroy(col);
             var mr = _hitCursorDot.GetComponent<MeshRenderer>();
-            mr.material = XRControllerInput.CreateLaserMaterial(Color.white);
+            mr.material = XRControllerInput.CreateLaserMaterial(SpatialUISkin.CursorDot);
             mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             mr.receiveShadows = false;
             _hitCursorDot.SetActive(false);
+
+            UpdateLaserColors();
+        }
+
+        private void UpdateLaserColors()
+        {
+            if (_laserLine != null)
+            {
+                _laserLine.startColor = SpatialUISkin.LaserStart;
+                _laserLine.endColor = SpatialUISkin.LaserEnd;
+                if (_laserLine.material != null) _laserLine.material.color = SpatialUISkin.LaserEnd;
+            }
+            if (_hitCursorDot != null)
+            {
+                var mr = _hitCursorDot.GetComponent<MeshRenderer>();
+                if (mr != null && mr.material != null) mr.material.color = SpatialUISkin.CursorDot;
+            }
         }
 
         public void ToggleOpen() => SetOpen(!IsOpen);
@@ -760,6 +1351,7 @@ namespace PicoFoveatedSR
             {
                 _userInteractedSinceOpen = false;
                 PositionPanelInFrontOfUser();
+                UpdateFavoriteCountBadge();
                 if (refresh)
                     RefreshCurrentView();
                 else
@@ -784,7 +1376,8 @@ namespace PicoFoveatedSR
         public void OpenMediaStoreAllVideos()
         {
             _isMediaStoreView = true;
-            _currentDirectory = "MediaStore://Videos";
+            _isFavoritesView = false;
+            _currentDirectory = VirtualMediaStorePath;
             _entries.Clear();
 
 #if UNITY_ANDROID && !UNITY_EDITOR
@@ -810,30 +1403,37 @@ namespace PicoFoveatedSR
                 MetaText = "内置",
                 IsBuiltInChart = true
             });
+            SortEntriesInPlace();
             ResetScrollAndRefresh();
         }
 
         public void OpenDirectory(string dirPath)
         {
             _isMediaStoreView = false;
+            _isFavoritesView = false;
             _entries.Clear();
 
-            if (string.IsNullOrEmpty(dirPath) || !Directory.Exists(dirPath))
+            bool dirOk = false;
+            try { dirOk = !string.IsNullOrEmpty(dirPath) && Directory.Exists(dirPath); }
+            catch { dirOk = false; }
+
+            if (!dirOk)
             {
+                ShowToast("目录已断开或不可访问，已返回上级视图");
                 if (Application.platform == RuntimePlatform.Android)
-                    dirPath = "/sdcard";
+                    OpenAndroidStartFolder();
+                else if (_favStore.Count > 0)
+                    OpenFavoritesView();
                 else
-                {
                     OpenPcDrivesList();
-                    return;
-                }
+                return;
             }
 
-            _currentDirectory = dirPath;
+            _currentDirectory = FavoriteFolderStore.NormalizePath(dirPath);
 
             try
             {
-                DirectoryInfo parent = Directory.GetParent(dirPath);
+                DirectoryInfo parent = Directory.GetParent(_currentDirectory);
                 if (parent != null)
                 {
                     _entries.Add(new FileEntry
@@ -850,7 +1450,7 @@ namespace PicoFoveatedSR
                     _entries.Add(new FileEntry
                     {
                         DisplayName = "返回磁盘与快捷目录",
-                        FullPath = "PC://Drives",
+                        FullPath = VirtualDrivesPath,
                         MetaText = "磁盘",
                         IsDirectory = true,
                         IsParentUp = true
@@ -861,43 +1461,54 @@ namespace PicoFoveatedSR
 
             try
             {
-                string[] dirs = Directory.GetDirectories(dirPath);
-                Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+                string[] dirs = Directory.GetDirectories(_currentDirectory);
                 foreach (string d in dirs)
                 {
                     string name = Path.GetFileName(d);
                     if (string.IsNullOrEmpty(name) || name.StartsWith(".")) continue;
+                    long ticks = 0;
+                    try { ticks = Directory.GetLastWriteTimeUtc(d).Ticks; } catch { }
                     _entries.Add(new FileEntry
                     {
                         DisplayName = name,
                         FullPath = d,
                         MetaText = "文件夹",
+                        SubMetaText = FormatDate(ticks),
+                        LastWriteUtcTicks = ticks,
                         IsDirectory = true
                     });
                 }
 
-                string[] files = Directory.GetFiles(dirPath);
-                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                string[] files = Directory.GetFiles(_currentDirectory);
                 foreach (string f in files)
                 {
                     string ext = Path.GetExtension(f);
                     if (!VideoExtensions.Contains(ext)) continue;
 
                     long bytes = 0;
-                    try { bytes = new FileInfo(f).Length; } catch { }
+                    long ticks = 0;
+                    try
+                    {
+                        var fi = new FileInfo(f);
+                        bytes = fi.Length;
+                        ticks = fi.LastWriteTimeUtc.Ticks;
+                    }
+                    catch { }
                     _entries.Add(new FileEntry
                     {
                         DisplayName = Path.GetFileName(f),
                         FullPath = f,
+                        FileSizeBytes = bytes,
+                        LastWriteUtcTicks = ticks,
                         MetaText = FormatFileSize(bytes),
+                        SubMetaText = FormatDate(ticks),
                         IsDirectory = false
                     });
                 }
             }
             catch (Exception ex)
             {
-                if (statusHintText != null)
-                    statusHintText.text = $"读取目录失败: {ex.Message}";
+                ShowToast($"读取目录失败: {ex.Message}");
             }
 
             _entries.Add(new FileEntry
@@ -907,7 +1518,83 @@ namespace PicoFoveatedSR
                 MetaText = "内置",
                 IsBuiltInChart = true
             });
+            SortEntriesInPlace();
             ResetScrollAndRefresh();
+        }
+
+        private void SortEntriesInPlace()
+        {
+            _entries.Sort((a, b) =>
+            {
+                if (a.IsParentUp != b.IsParentUp) return a.IsParentUp ? -1 : 1;
+                if (a.IsBuiltInChart != b.IsBuiltInChart) return a.IsBuiltInChart ? 1 : -1;
+
+                // Keep online favorites ahead of offline disconnected favorites
+                if (a.IsFavoriteItem && b.IsFavoriteItem && a.IsOffline != b.IsOffline)
+                    return a.IsOffline ? 1 : -1;
+
+                if (a.IsDirectory != b.IsDirectory) return a.IsDirectory ? -1 : 1;
+
+                int cmp = 0;
+                switch (_sortField)
+                {
+                    case BrowserSortField.Time:
+                        cmp = a.LastWriteUtcTicks.CompareTo(b.LastWriteUtcTicks);
+                        break;
+                    case BrowserSortField.Size:
+                        cmp = a.FileSizeBytes.CompareTo(b.FileSizeBytes);
+                        break;
+                    default:
+                        cmp = string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase);
+                        break;
+                }
+                if (cmp != 0) return _sortAscending ? cmp : -cmp;
+                return string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase);
+            });
+        }
+
+        private void HandleToolbarAction(string tag)
+        {
+            switch (tag)
+            {
+                case "view_list":
+                    if (_viewMode != BrowserViewMode.List) { _viewMode = BrowserViewMode.List; SavePreferences(); ResetScrollAndRefresh(); }
+                    break;
+                case "view_grid":
+                    if (_viewMode != BrowserViewMode.Grid) { _viewMode = BrowserViewMode.Grid; SavePreferences(); ResetScrollAndRefresh(); }
+                    break;
+                case "sort_name":
+                    if (_sortField == BrowserSortField.Name) _sortAscending = !_sortAscending;
+                    else { _sortField = BrowserSortField.Name; _sortAscending = true; }
+                    SavePreferences();
+                    if (_sortDirLabel != null) _sortDirLabel.text = GetSortDirText();
+                    SortEntriesInPlace();
+                    ResetScrollAndRefresh();
+                    break;
+                case "sort_time":
+                    if (_sortField == BrowserSortField.Time) _sortAscending = !_sortAscending;
+                    else { _sortField = BrowserSortField.Time; _sortAscending = false; } // newest first default
+                    SavePreferences();
+                    if (_sortDirLabel != null) _sortDirLabel.text = GetSortDirText();
+                    SortEntriesInPlace();
+                    ResetScrollAndRefresh();
+                    break;
+                case "sort_size":
+                    if (_sortField == BrowserSortField.Size) _sortAscending = !_sortAscending;
+                    else { _sortField = BrowserSortField.Size; _sortAscending = false; } // largest first default
+                    SavePreferences();
+                    if (_sortDirLabel != null) _sortDirLabel.text = GetSortDirText();
+                    SortEntriesInPlace();
+                    ResetScrollAndRefresh();
+                    break;
+                case "sort_dir":
+                    _sortAscending = !_sortAscending;
+                    SavePreferences();
+                    if (_sortDirLabel != null) _sortDirLabel.text = GetSortDirText();
+                    SortEntriesInPlace();
+                    ResetScrollAndRefresh();
+                    break;
+            }
         }
 
         public void OpenShortcut(string tag)
@@ -917,6 +1604,9 @@ namespace PicoFoveatedSR
                 case "test":
                     pipeline?.SelectBuiltInTestChart();
                     SetOpen(false);
+                    break;
+                case "favorites":
+                    OpenFavoritesView();
                     break;
                 case "all":
                     OpenMediaStoreAllVideos();
@@ -942,8 +1632,18 @@ namespace PicoFoveatedSR
                     else
                         OpenPcDrivesList();
                     break;
+                case "theme":
+                    SpatialUISkin.ToggleTheme();
+                    ShowToast(SpatialUISkin.IsDarkTheme ? "已切换为深色毛玻璃主题" : "已切换为浅色简约主题");
+                    break;
                 case "refresh":
                     RequestStoragePermission();
+                    RefreshMountedVolumesSnapshot();
+                    _favStore.RequestAsyncRefresh(_ =>
+                    {
+                        UpdateFavoriteCountBadge();
+                        if (_isFavoritesView) PopulateFavoritesFromCache();
+                    });
                     RefreshCurrentView();
                     break;
                 case "close":
@@ -954,9 +1654,11 @@ namespace PicoFoveatedSR
 
         public void RefreshCurrentView()
         {
-            if (_isMediaStoreView)
+            if (_isFavoritesView)
+                OpenFavoritesView();
+            else if (_isMediaStoreView)
                 OpenMediaStoreAllVideos();
-            else if (_currentDirectory == "PC://Drives")
+            else if (_currentDirectory == VirtualDrivesPath)
                 OpenPcDrivesList();
             else if (Application.platform == RuntimePlatform.Android && _currentDirectory == "/sdcard")
                 OpenAndroidStartFolder();
@@ -967,7 +1669,8 @@ namespace PicoFoveatedSR
         private void OpenPcDrivesList()
         {
             _isMediaStoreView = false;
-            _currentDirectory = "PC://Drives";
+            _isFavoritesView = false;
+            _currentDirectory = VirtualDrivesPath;
             _entries.Clear();
 
             string customDir = GetCustomDesktopVideoFolder();
@@ -1004,7 +1707,6 @@ namespace PicoFoveatedSR
                 });
             }
 
-            // Pure kernel bitmask query (0 disk I/O -> NEVER freezes on sleeping USB / offline drives!)
             try
             {
                 string[] logicalDrives = Environment.GetLogicalDrives();
@@ -1014,7 +1716,7 @@ namespace PicoFoveatedSR
                     if (string.IsNullOrEmpty(drv)) continue;
                     _entries.Add(new FileEntry
                     {
-                        DisplayName = $"本地磁盘 {drv}",
+                        DisplayName = $"本地磁盘 {drv.TrimEnd('\\')}",
                         FullPath = drv,
                         MetaText = "磁盘根目录",
                         IsDirectory = true,
@@ -1031,6 +1733,7 @@ namespace PicoFoveatedSR
                 MetaText = "内置",
                 IsBuiltInChart = true
             });
+            EnrichPcDriveLabelsFromSnapshot();
             ResetScrollAndRefresh();
         }
 
@@ -1042,9 +1745,18 @@ namespace PicoFoveatedSR
             UpdateListUI();
         }
 
+        private float GetRowPitch() => _viewMode == BrowserViewMode.Grid ? GridPitchY : ListPitchY;
+
+        private int GetTotalRows()
+        {
+            if (_viewMode == BrowserViewMode.Grid)
+                return Mathf.CeilToInt(_entries.Count / (float)GridColumns);
+            return _entries.Count;
+        }
+
         private float GetMaxScrollY()
         {
-            float contentH = _entries.Count * RowPitch + 16f;
+            float contentH = GetTotalRows() * GetRowPitch() + 12f;
             return Mathf.Max(0f, contentH - _viewportHeight);
         }
 
@@ -1059,19 +1771,28 @@ namespace PicoFoveatedSR
             try
             {
                 string[] files = Directory.GetFiles(dirPath);
-                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
                 foreach (string f in files)
                 {
                     if (!VideoExtensions.Contains(Path.GetExtension(f))) continue;
                     if (existing.Contains(f)) continue;
 
                     long bytes = 0;
-                    try { bytes = new FileInfo(f).Length; } catch { }
+                    long ticks = 0;
+                    try
+                    {
+                        var fi = new FileInfo(f);
+                        bytes = fi.Length;
+                        ticks = fi.LastWriteTimeUtc.Ticks;
+                    }
+                    catch { }
                     target.Add(new FileEntry
                     {
                         DisplayName = Path.GetFileName(f),
                         FullPath = f,
-                        MetaText = $"{FormatFileSize(bytes)}",
+                        FileSizeBytes = bytes,
+                        LastWriteUtcTicks = ticks,
+                        MetaText = FormatFileSize(bytes),
+                        SubMetaText = FormatDate(ticks),
                         IsDirectory = false
                     });
                     existing.Add(f);
@@ -1091,7 +1812,7 @@ namespace PicoFoveatedSR
                 using (var mediaStoreVideo = new AndroidJavaClass("android.provider.MediaStore$Video$Media"))
                 using (var externalUri = mediaStoreVideo.GetStatic<AndroidJavaObject>("EXTERNAL_CONTENT_URI"))
                 {
-                    string[] projection = { "_id", "_display_name", "_data", "_size", "duration" };
+                    string[] projection = { "_id", "_display_name", "_data", "_size", "date_modified" };
                     using (var cursor = resolver.Call<AndroidJavaObject>("query", externalUri, projection, null, null, "date_modified DESC"))
                     {
                         if (cursor == null) return;
@@ -1099,12 +1820,15 @@ namespace PicoFoveatedSR
                         int nameIdx = cursor.Call<int>("getColumnIndex", "_display_name");
                         int dataIdx = cursor.Call<int>("getColumnIndex", "_data");
                         int sizeIdx = cursor.Call<int>("getColumnIndex", "_size");
+                        int dateIdx = cursor.Call<int>("getColumnIndex", "date_modified");
 
                         while (cursor.Call<bool>("moveToNext"))
                         {
                             string displayName = nameIdx >= 0 ? cursor.Call<string>("getString", nameIdx) : "Video";
                             string filePath = dataIdx >= 0 ? cursor.Call<string>("getString", dataIdx) : "";
                             long sizeBytes = sizeIdx >= 0 ? cursor.Call<long>("getLong", sizeIdx) : 0;
+                            long modSec = dateIdx >= 0 ? cursor.Call<long>("getLong", dateIdx) : 0;
+                            long ticks = modSec > 0 ? DateTimeOffset.FromUnixTimeSeconds(modSec).UtcTicks : 0;
                             long mediaId = idIdx >= 0 ? cursor.Call<long>("getLong", idIdx) : -1;
 
                             string playableUrl = (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
@@ -1116,7 +1840,10 @@ namespace PicoFoveatedSR
                             {
                                 DisplayName = displayName,
                                 FullPath = playableUrl,
+                                FileSizeBytes = sizeBytes,
+                                LastWriteUtcTicks = ticks,
                                 MetaText = FormatFileSize(sizeBytes),
+                                SubMetaText = FormatDate(ticks),
                                 IsDirectory = false
                             });
                         }
@@ -1130,8 +1857,24 @@ namespace PicoFoveatedSR
         }
 #endif
 
+        private static string ComputeDriveSignature()
+        {
+            if (Application.platform == RuntimePlatform.WindowsPlayer || Application.platform == RuntimePlatform.WindowsEditor)
+            {
+                try
+                {
+                    string[] drives = Environment.GetLogicalDrives();
+                    Array.Sort(drives, StringComparer.OrdinalIgnoreCase);
+                    return string.Join("|", drives);
+                }
+                catch { return ""; }
+            }
+            return "";
+        }
+
         private void Update()
         {
+            _favStore?.PumpMainThreadCallbacks();
             HandleToggleInput();
 
             if (!IsOpen)
@@ -1140,7 +1883,30 @@ namespace PicoFoveatedSR
                 return;
             }
 
-            // Re-center when real OpenXR head pose updates (e.g. PICO Connect snaps seated height 1.60m -> 0.65m)
+            // Lightweight hot-plug detection (zero disk I/O kernel bitmask on Windows)
+            if (Time.unscaledTime >= _nextDrivePollTime)
+            {
+                _nextDrivePollTime = Time.unscaledTime + 1.5f;
+                if (Application.platform == RuntimePlatform.WindowsPlayer || Application.platform == RuntimePlatform.WindowsEditor)
+                {
+                    string sig = ComputeDriveSignature();
+                    if (sig != _lastDriveSignature)
+                    {
+                        _lastDriveSignature = sig;
+                        RefreshMountedVolumesSnapshot();
+                        _favStore.RequestAsyncRefresh(_ =>
+                        {
+                            UpdateFavoriteCountBadge();
+                            if (_isFavoritesView) PopulateFavoritesFromCache();
+                        });
+                        if (_currentDirectory == VirtualDrivesPath)
+                            OpenPcDrivesList();
+                        ShowToast("检测到磁盘插拔变化，已自动刷新");
+                    }
+                }
+            }
+
+            // Re-center once when real OpenXR head pose updates inside startup 1.2s
             if (_pendingInitialXrPlace)
             {
                 if (_userInteractedSinceOpen)
@@ -1164,7 +1930,6 @@ namespace PicoFoveatedSR
                         }
                         else if (_sawRealXrPose && dPos > 0.12f)
                         {
-                            // Follow one more late height-floor snap if it happens inside the startup window
                             _initialCamPos = cam.transform.position;
                             _initialCamRot = cam.transform.rotation;
                             PositionPanelInFrontOfUser();
@@ -1192,7 +1957,7 @@ namespace PicoFoveatedSR
             UpdateRayHoverAndScrolling();
             HandleKeyboardAndThumbstickInput();
             StepInertialScroll();
-            LayoutVisibleRowsAndScrollbar();
+            LayoutVisibleItemsAndScrollbar();
             RefreshInteractiveColors();
 
             if (!IsOpen)
@@ -1227,8 +1992,10 @@ namespace PicoFoveatedSR
         private void UpdateRayHoverAndScrolling()
         {
             _hoveredEntryIndex = -1;
+            _hoveredStar = false;
             _hoveredNavIdx = -1;
             _hoveredHeaderIdx = -1;
+            _hoveredToolbarIdx = -1;
 
             if (browserCanvas == null || _laserLine == null)
             {
@@ -1272,23 +2039,27 @@ namespace PicoFoveatedSR
             }
             else
             {
-                // Hit-test sidebar nav items
                 for (int i = 0; i < _navButtons.Count; i++)
-                {
                     if (IsInside(_navButtons[i].Rect, hitWorld)) { _hoveredNavIdx = i; break; }
-                }
-                // Hit-test header buttons
+
                 for (int i = 0; i < _headerButtons.Count; i++)
-                {
                     if (IsInside(_headerButtons[i].Rect, hitWorld)) { _hoveredHeaderIdx = i; break; }
-                }
-                // Hit-test visible rows strictly clipped inside viewport!
+
+                for (int i = 0; i < _toolbarButtons.Count; i++)
+                    if (IsInside(_toolbarButtons[i].Rect, hitWorld)) { _hoveredToolbarIdx = i; break; }
+
                 if (_viewportRect != null && IsInside(_viewportRect, hitWorld))
                 {
-                    for (int i = 0; i < _rowSlots.Count; i++)
+                    for (int i = 0; i < _itemSlots.Count; i++)
                     {
-                        var slot = _rowSlots[i];
+                        var slot = _itemSlots[i];
                         if (!slot.Root.activeSelf || slot.BoundEntryIndex < 0) continue;
+                        if (slot.StarRect.gameObject.activeSelf && IsInsideExpanded(slot.StarRect, hitWorld, 4f, 4f))
+                        {
+                            _hoveredEntryIndex = slot.BoundEntryIndex;
+                            _hoveredStar = true;
+                            break;
+                        }
                         if (IsInside(slot.Rect, hitWorld))
                         {
                             _hoveredEntryIndex = slot.BoundEntryIndex;
@@ -1298,7 +2069,6 @@ namespace PicoFoveatedSR
                 }
             }
 
-            // Trigger interaction: Drag-to-scroll list, drag scrollbar, scrub mini-bar, or click buttons!
             var input = XRControllerInput.Instance;
             bool trigger = input.RightTriggerDown;
             bool triggerJustPressed = trigger && !_prevTriggerBtn;
@@ -1326,9 +2096,12 @@ namespace PicoFoveatedSR
                 {
                     _headerButtons[_hoveredHeaderIdx].Button.onClick.Invoke();
                 }
+                else if (_hoveredToolbarIdx >= 0)
+                {
+                    _toolbarButtons[_hoveredToolbarIdx].Button.onClick.Invoke();
+                }
                 else if (_viewportRect != null && IsInside(_viewportRect, hitWorld))
                 {
-                    // Begin ray drag-to-scroll (if user releases with < 14px movement, it opens the tapped row!)
                     Vector3 vpLocal = _viewportRect.InverseTransformPoint(hitWorld);
                     _isDraggingList = true;
                     _dragMovedBeyondTap = false;
@@ -1336,6 +2109,7 @@ namespace PicoFoveatedSR
                     _lastDragLocalY = vpLocal.y;
                     _dragStartScrollY = _scrollY;
                     _dragStartEntryIdx = _hoveredEntryIndex;
+                    _dragStartedOnStar = _hoveredStar;
                     _scrollVelocity = 0f;
                 }
             }
@@ -1358,7 +2132,6 @@ namespace PicoFoveatedSR
 
                     if (_dragMovedBeyondTap)
                     {
-                        // Natural touch-like dragging: dragging ray UP scrolls content DOWN (increases _scrollY)
                         float stepDy = vpLocal.y - _lastDragLocalY;
                         _scrollY = Mathf.Clamp(_dragStartScrollY + totalDy, 0f, GetMaxScrollY());
                         float dt = Mathf.Max(Time.unscaledDeltaTime, 0.004f);
@@ -1371,12 +2144,35 @@ namespace PicoFoveatedSR
             {
                 if (_isDraggingList && !_dragMovedBeyondTap && _dragStartEntryIdx >= 0 && _dragStartEntryIdx < _entries.Count)
                 {
-                    _selectedIndex = _dragStartEntryIdx;
-                    ActivateEntry(_dragStartEntryIdx);
+                    if (_dragStartedOnStar)
+                        OnEntryStarClicked(_dragStartEntryIdx);
+                    else
+                    {
+                        _selectedIndex = _dragStartEntryIdx;
+                        ActivateEntry(_dragStartEntryIdx);
+                    }
                 }
                 _isDraggingList = false;
                 _isDraggingScrollbar = false;
                 _isScrubbingBrowserBar = false;
+                _dragStartedOnStar = false;
+            }
+        }
+
+        private void OnEntryStarClicked(int entryIdx)
+        {
+            if (entryIdx < 0 || entryIdx >= _entries.Count) return;
+            var e = _entries[entryIdx];
+            if (e.IsFavoriteItem && !string.IsNullOrEmpty(e.FavoriteId))
+            {
+                _favStore.RemoveFavoriteById(e.FavoriteId);
+                UpdateFavoriteCountBadge();
+                ShowToast($"已移除收藏：{e.DisplayName}");
+                PopulateFavoritesFromCache();
+            }
+            else if (IsRealBrowsableDirectory(e.FullPath) && e.IsDirectory)
+            {
+                ToggleFavoriteOnPath(e.FullPath);
             }
         }
 
@@ -1385,7 +2181,6 @@ namespace PicoFoveatedSR
             if (_scrollbarTrackRect == null) return;
             Vector3 lp = _scrollbarTrackRect.InverseTransformPoint(hitWorld);
             Rect r = _scrollbarTrackRect.rect;
-            // Top of track (yMax) = scroll 0, bottom of track (yMin) = maxScroll
             float t = Mathf.InverseLerp(r.yMax, r.yMin, lp.y);
             _scrollY = Mathf.Clamp01(t) * GetMaxScrollY();
         }
@@ -1394,7 +2189,6 @@ namespace PicoFoveatedSR
         {
             float dt = Time.unscaledDeltaTime;
 
-            // Mouse wheel scrolling on PC desktop
             if (Mouse.current != null)
             {
                 float wheel = Mouse.current.scroll.ReadValue().y;
@@ -1407,12 +2201,14 @@ namespace PicoFoveatedSR
 
             if (Keyboard.current != null)
             {
+                int step = _viewMode == BrowserViewMode.Grid ? GridColumns : 1;
                 if (Keyboard.current.upArrowKey.wasPressedThisFrame || Keyboard.current.wKey.wasPressedThisFrame)
-                {
-                    _userInteractedSinceOpen = true;
-                    StepSelection(-1);
-                }
+                { _userInteractedSinceOpen = true; StepSelection(-step); }
                 if (Keyboard.current.downArrowKey.wasPressedThisFrame || Keyboard.current.sKey.wasPressedThisFrame)
+                    StepSelection(step);
+                if (Keyboard.current.leftArrowKey.wasPressedThisFrame && _viewMode == BrowserViewMode.Grid)
+                    StepSelection(-1);
+                if (Keyboard.current.rightArrowKey.wasPressedThisFrame && _viewMode == BrowserViewMode.Grid)
                     StepSelection(1);
                 if (Keyboard.current.pageUpKey.wasPressedThisFrame)
                     _scrollY = Mathf.Clamp(_scrollY - _viewportHeight * 0.85f, 0f, GetMaxScrollY());
@@ -1424,7 +2220,6 @@ namespace PicoFoveatedSR
                     NavigateBackOrClose();
             }
 
-            // Continuous silky-smooth thumbstick scrolling (both Right & Left sticks work!)
             var input = XRControllerInput.Instance;
             float stickY = Mathf.Abs(input.RightStick.y) > Mathf.Abs(input.LeftStick.y)
                 ? input.RightStick.y
@@ -1432,7 +2227,6 @@ namespace PicoFoveatedSR
             if (Mathf.Abs(stickY) > 0.16f && !_isDraggingList && !_isDraggingScrollbar)
             {
                 float curved = Mathf.Sign(stickY) * Mathf.Pow(Mathf.InverseLerp(0.16f, 1.0f, Mathf.Abs(stickY)), 1.35f);
-                // Stick DOWN (negative) scrolls list DOWN (increases _scrollY)
                 _scrollY = Mathf.Clamp(_scrollY - curved * 920f * dt, 0f, GetMaxScrollY());
                 _scrollVelocity = 0f;
             }
@@ -1456,8 +2250,11 @@ namespace PicoFoveatedSR
         {
             if (_entries.Count == 0) return;
             _selectedIndex = Mathf.Clamp(_selectedIndex + delta, 0, _entries.Count - 1);
-            float rowTop = _selectedIndex * RowPitch;
-            float rowBot = rowTop + RowHeight;
+            int rowIdx = _viewMode == BrowserViewMode.Grid ? (_selectedIndex / GridColumns) : _selectedIndex;
+            float pitch = GetRowPitch();
+            float cardH = _viewMode == BrowserViewMode.Grid ? GridCardHeight : ListCardHeight;
+            float rowTop = rowIdx * pitch;
+            float rowBot = rowTop + cardH;
             if (rowTop < _scrollY) _scrollY = rowTop;
             else if (rowBot > _scrollY + _viewportHeight) _scrollY = rowBot - _viewportHeight;
             _scrollY = Mathf.Clamp(_scrollY, 0f, GetMaxScrollY());
@@ -1481,28 +2278,42 @@ namespace PicoFoveatedSR
             }
         }
 
-        private void LayoutVisibleRowsAndScrollbar()
+        private void LayoutVisibleItemsAndScrollbar()
         {
             if (_viewportRect == null) return;
             _viewportHeight = Mathf.Max(_viewportRect.rect.height, 200f);
+            _viewportWidth = Mathf.Max(_viewportRect.rect.width, 400f);
+
+            float pitch = GetRowPitch();
             float maxScroll = GetMaxScrollY();
             _scrollY = Mathf.Clamp(_scrollY, 0f, maxScroll);
 
-            int firstVisible = Mathf.Max(0, Mathf.FloorToInt(_scrollY / RowPitch));
-            for (int i = 0; i < _rowSlots.Count; i++)
+            int cols = _viewMode == BrowserViewMode.Grid ? GridColumns : 1;
+            float cardW = cols == 1 ? (_viewportWidth - 2f) : ((_viewportWidth - GridGapX * (cols - 1) - 2f) / cols);
+            float cardH = _viewMode == BrowserViewMode.Grid ? GridCardHeight : ListCardHeight;
+
+            int firstRow = Mathf.Max(0, Mathf.FloorToInt(_scrollY / pitch));
+            int firstEntry = firstRow * cols;
+
+            for (int i = 0; i < _itemSlots.Count; i++)
             {
-                var slot = _rowSlots[i];
-                int entryIdx = firstVisible + i;
+                var slot = _itemSlots[i];
+                int entryIdx = firstEntry + i;
                 if (entryIdx >= 0 && entryIdx < _entries.Count)
                 {
                     if (!slot.Root.activeSelf) slot.Root.SetActive(true);
-                    float yTop = -(entryIdx * RowPitch - _scrollY);
-                    slot.Rect.anchoredPosition = new Vector2(0f, yTop);
+                    if (slot.AppliedMode != _viewMode)
+                        ApplySlotGeometry(slot, _viewMode, cardW);
+
+                    int row = entryIdx / cols;
+                    int col = entryIdx % cols;
+                    float xPos = cols == 1 ? 0f : col * (cardW + GridGapX);
+                    float yTop = -(row * pitch - _scrollY);
+                    slot.Rect.anchoredPosition = new Vector2(xPos, yTop);
+                    slot.Rect.sizeDelta = new Vector2(cardW, cardH);
 
                     if (slot.BoundEntryIndex != entryIdx)
-                    {
-                        BindRowSlot(slot, entryIdx);
-                    }
+                        BindItemSlot(slot, entryIdx);
                 }
                 else
                 {
@@ -1511,11 +2322,10 @@ namespace PicoFoveatedSR
                 }
             }
 
-            // Update proportional scrollbar thumb
             if (_scrollbarTrackRect != null && _scrollbarThumbRect != null)
             {
                 float trackH = Mathf.Max(_scrollbarTrackRect.rect.height, 80f);
-                float totalContentH = Mathf.Max(_entries.Count * RowPitch + 16f, _viewportHeight);
+                float totalContentH = Mathf.Max(GetTotalRows() * pitch + 12f, _viewportHeight);
                 bool needScroll = maxScroll > 2f;
                 _scrollbarTrackRect.gameObject.SetActive(needScroll);
                 if (needScroll)
@@ -1528,47 +2338,60 @@ namespace PicoFoveatedSR
             }
         }
 
-        private void BindRowSlot(RowPoolSlot slot, int entryIdx)
+        private void BindItemSlot(ItemSlot slot, int entryIdx)
         {
             slot.BoundEntryIndex = entryIdx;
             var e = _entries[entryIdx];
 
-            if (e.IsBuiltInChart)
-            {
-                slot.BadgeBg.color = SpatialUISkin.BadgeTestBg;
-                slot.BadgeLabel.text = "测试";
-            }
+            if (e.IsOffline)
+                slot.IconImage.sprite = SpatialUIIcons.FolderOffline;
+            else if (e.IsBuiltInChart)
+                slot.IconImage.sprite = SpatialUIIcons.TestChart;
             else if (e.IsParentUp)
-            {
-                slot.BadgeBg.color = new Color(1f, 1f, 1f, 0.18f);
-                slot.BadgeLabel.text = "上级";
-            }
+                slot.IconImage.sprite = SpatialUIIcons.FolderUp;
             else if (e.IsDrive)
-            {
-                slot.BadgeBg.color = SpatialUISkin.BadgeDriveBg;
-                slot.BadgeLabel.text = "磁盘";
-            }
+                slot.IconImage.sprite = e.IsRemovableDrive ? SpatialUIIcons.RemovableDrive : SpatialUIIcons.Drive;
+            else if (e.IsFavoriteItem)
+                slot.IconImage.sprite = SpatialUIIcons.FolderFav;
             else if (e.IsDirectory)
-            {
-                slot.BadgeBg.color = SpatialUISkin.BadgeFolderBg;
-                slot.BadgeLabel.text = "目录";
-            }
+                slot.IconImage.sprite = SpatialUIIcons.Folder;
             else
-            {
-                slot.BadgeBg.color = SpatialUISkin.BadgeVideoBg;
-                slot.BadgeLabel.text = "▶";
-            }
+                slot.IconImage.sprite = SpatialUIIcons.Video;
 
-            string nameTrimmed = e.DisplayName.Length > 46
-                ? e.DisplayName.Substring(0, 43) + "..."
+            slot.IconImage.color = e.IsOffline ? new Color(1f, 1f, 1f, 0.72f) : Color.white;
+
+            int maxChars = _viewMode == BrowserViewMode.Grid ? 38 : 40;
+            string nameTrimmed = e.DisplayName.Length > maxChars
+                ? e.DisplayName.Substring(0, maxChars - 1) + "…"
                 : e.DisplayName;
             slot.TitleLabel.text = e.IsDirectory || e.IsBuiltInChart ? $"<b>{nameTrimmed}</b>" : nameTrimmed;
-            slot.MetaLabel.text = e.MetaText;
+            slot.TitleLabel.color = e.IsOffline ? SpatialUISkin.TextSecondary : SpatialUISkin.TextPrimary;
+
+            if (e.IsFavoriteItem && !string.IsNullOrEmpty(e.SubMetaText))
+                slot.MetaLabel.text = _viewMode == BrowserViewMode.Grid
+                    ? (e.IsOffline ? "已断开" : (e.MetaText == "已重连" ? "已重连" : e.MetaText))
+                    : e.SubMetaText;
+            else if (!string.IsNullOrEmpty(e.SubMetaText) && !e.IsDirectory)
+                slot.MetaLabel.text = _viewMode == BrowserViewMode.Grid ? e.MetaText : $"{e.MetaText}  ·  {e.SubMetaText}";
+            else if (!string.IsNullOrEmpty(e.SubMetaText) && e.IsDirectory)
+                slot.MetaLabel.text = e.SubMetaText;
+            else
+                slot.MetaLabel.text = e.MetaText;
+            slot.MetaLabel.color = SpatialUISkin.TextSecondary;
+
+            bool showStar = e.IsFavoriteItem || (e.IsDirectory && !e.IsParentUp && IsRealBrowsableDirectory(e.FullPath));
+            slot.StarRect.gameObject.SetActive(showStar);
+            if (showStar)
+            {
+                bool isFav = e.IsFavoriteItem || _favStore.IsFavorited(e.FullPath);
+                slot.StarLabel.text = isFav ? "★" : "☆";
+                slot.StarLabel.color = isFav ? SpatialUISkin.BadgeFavGoldText : SpatialUISkin.TextSecondary;
+                slot.StarBg.color = isFav ? SpatialUISkin.BadgeFavGoldBg : SpatialUISkin.GhostIdle;
+            }
         }
 
         private void RefreshInteractiveColors()
         {
-            // Sidebar navigation pills (Active = crisp luminous white pill with dark ink text!)
             for (int i = 0; i < _navButtons.Count; i++)
             {
                 var n = _navButtons[i];
@@ -1576,59 +2399,126 @@ namespace PicoFoveatedSR
                 bool hovered = (i == _hoveredNavIdx);
                 n.Bg.color = active
                     ? (hovered ? SpatialUISkin.ToggleOnHover : SpatialUISkin.ToggleOn)
-                    : (hovered ? SpatialUISkin.PillHover : SpatialUISkin.GhostIdle);
+                    : (hovered ? SpatialUISkin.GhostHover : (n.Tag == "theme" || n.Tag == "test" ? SpatialUISkin.GhostIdle : Color.clear));
                 n.Label.color = active ? SpatialUISkin.ToggleOnText : SpatialUISkin.TextPrimary;
             }
 
-            // Header action pills
             for (int i = 0; i < _headerButtons.Count; i++)
             {
                 var h = _headerButtons[i];
                 bool hovered = (i == _hoveredHeaderIdx);
-                bool isClose = h.Tag == "close";
-                h.Bg.color = isClose
-                    ? (hovered ? SpatialUISkin.DestructiveHover : SpatialUISkin.DestructiveIdle)
-                    : (hovered ? SpatialUISkin.PillHover : SpatialUISkin.PillIdle);
+                bool active = h.IsActive != null && h.IsActive();
+                if (h.IsDestructive)
+                {
+                    h.Bg.color = hovered ? SpatialUISkin.DestructiveHover : SpatialUISkin.DestructiveIdle;
+                    h.Label.color = SpatialUISkin.DestructiveText;
+                }
+                else if (h.Tag == "fav_current")
+                {
+                    h.Bg.color = active
+                        ? SpatialUISkin.BadgeFavGoldBg
+                        : (hovered ? SpatialUISkin.PillHover : SpatialUISkin.PillIdle);
+                    h.Label.color = active ? SpatialUISkin.BadgeFavGoldText : SpatialUISkin.TextPrimary;
+                    h.Label.text = active ? "★ 已收藏" : "☆ 收藏";
+                }
+                else
+                {
+                    h.Bg.color = hovered ? SpatialUISkin.PillHover : SpatialUISkin.PillIdle;
+                    h.Label.color = SpatialUISkin.TextPrimary;
+                }
             }
 
-            // Scrollable row slots
-            for (int i = 0; i < _rowSlots.Count; i++)
+            for (int i = 0; i < _toolbarButtons.Count; i++)
             {
-                var slot = _rowSlots[i];
-                if (!slot.Root.activeSelf || slot.BoundEntryIndex < 0) continue;
+                var tb = _toolbarButtons[i];
+                bool hovered = (i == _hoveredToolbarIdx);
+                bool active = tb.IsActive != null && tb.IsActive();
+                if (tb.Tag == "sort_dir")
+                {
+                    tb.Bg.color = hovered ? SpatialUISkin.PillHover : SpatialUISkin.PillIdle;
+                    tb.Label.color = SpatialUISkin.TextPrimary;
+                }
+                else
+                {
+                    tb.Bg.color = active
+                        ? (hovered ? SpatialUISkin.ToggleOnHover : SpatialUISkin.ToggleOn)
+                        : (hovered ? SpatialUISkin.GhostHover : Color.clear);
+                    tb.Label.color = active ? SpatialUISkin.ToggleOnText : SpatialUISkin.TextSecondary;
+                }
+            }
+
+            for (int i = 0; i < _itemSlots.Count; i++)
+            {
+                var slot = _itemSlots[i];
+                if (!slot.Root.activeSelf || slot.BoundEntryIndex < 0 || slot.BoundEntryIndex >= _entries.Count) continue;
+                var e = _entries[slot.BoundEntryIndex];
                 bool hovered = (slot.BoundEntryIndex == _hoveredEntryIndex);
                 bool selected = (slot.BoundEntryIndex == _selectedIndex && _hoveredEntryIndex < 0);
-                slot.Bg.color = hovered ? RowHoverColor : (selected ? new Color(1f, 1f, 1f, 0.14f) : RowNormalColor);
+
+                if (_viewMode == BrowserViewMode.Grid)
+                {
+                    // Card-free floating icons: transparent at rest, soft translucent halo on hover/selection only
+                    Color gridHalo = SpatialUISkin.IsDarkTheme
+                        ? new Color(1f, 1f, 1f, hovered ? 0.14f : (selected ? 0.09f : 0f))
+                        : new Color(0.08f, 0.44f, 0.94f, hovered ? 0.12f : (selected ? 0.07f : 0f));
+                    slot.Bg.color = (hovered && !_hoveredStar) ? gridHalo : (selected ? gridHalo : Color.clear);
+                }
+                else
+                {
+                    if (e.IsOffline)
+                        slot.Bg.color = hovered ? SpatialUISkin.CardSelected : SpatialUISkin.CardOffline;
+                    else
+                        slot.Bg.color = (hovered && !_hoveredStar) ? SpatialUISkin.CardHover
+                            : (selected ? SpatialUISkin.CardSelected : SpatialUISkin.CardIdle);
+                }
+
+                if (slot.StarRect.gameObject.activeSelf)
+                {
+                    bool isFav = e.IsFavoriteItem || _favStore.IsFavorited(e.FullPath);
+                    bool starHov = hovered && _hoveredStar;
+                    slot.StarBg.color = isFav
+                        ? (starHov ? SpatialUISkin.DestructiveIdle : SpatialUISkin.BadgeFavGoldBg)
+                        : (starHov ? SpatialUISkin.BadgeFavGoldBg : SpatialUISkin.GhostIdle);
+                    slot.StarLabel.color = (isFav && starHov)
+                        ? SpatialUISkin.DestructiveText
+                        : (isFav || starHov ? SpatialUISkin.BadgeFavGoldText : SpatialUISkin.TextSecondary);
+                }
             }
 
-            if (_scrollbarThumbGraphic != null)
-            {
-                _scrollbarThumbGraphic.color = _isDraggingScrollbar
-                    ? Color.white
-                    : new Color(1f, 1f, 1f, 0.68f);
-            }
+            if (_scrollbarThumbBg != null)
+                _scrollbarThumbBg.color = _isDraggingScrollbar ? SpatialUISkin.ScrollbarThumbDrag : SpatialUISkin.ScrollbarThumb;
         }
 
         private void UpdateListUI()
         {
+            bool showFavBtn = IsRealBrowsableDirectory(_currentDirectory);
+            if (_hdrFavRect != null)
+                _hdrFavRect.gameObject.SetActive(showFavBtn);
+            if (_headerPathRect != null)
+                _headerPathRect.offsetMax = new Vector2(showFavBtn ? -296f : -170f, -2f);
+
             if (headerPathText != null)
             {
-                string title = _isMediaStoreView
-                    ? "全部视频"
-                    : (_currentDirectory == "PC://Drives"
-                        ? "快捷目录与本地磁盘"
-                        : ShortenPathForHeader(_currentDirectory));
+                string title = _isFavoritesView
+                    ? "收藏夹"
+                    : (_isMediaStoreView
+                        ? "全部视频"
+                        : (_currentDirectory == VirtualDrivesPath
+                            ? "快捷目录与本地磁盘"
+                            : ShortenPathForHeader(_currentDirectory)));
                 headerPathText.text = $"<b>{title}</b>";
             }
 
-            if (_countPillText != null)
+            if (_countPillText != null && !_isFavoritesView)
                 _countPillText.text = $"{_entries.Count} 项";
 
-            // Force re-bind of all pooled row slots
-            for (int i = 0; i < _rowSlots.Count; i++)
-                _rowSlots[i].BoundEntryIndex = -1;
+            if (_sortDirLabel != null)
+                _sortDirLabel.text = GetSortDirText();
 
-            LayoutVisibleRowsAndScrollbar();
+            for (int i = 0; i < _itemSlots.Count; i++)
+                _itemSlots[i].BoundEntryIndex = -1;
+
+            LayoutVisibleItemsAndScrollbar();
             RefreshInteractiveColors();
             UpdatePlaybackBarUI();
         }
@@ -1645,6 +2535,16 @@ namespace PicoFoveatedSR
             if (entryIdx < 0 || entryIdx >= _entries.Count) return;
             FileEntry entry = _entries[entryIdx];
 
+            if (entry.IsOffline)
+            {
+                ShowToast($"设备未连接（{entry.SubMetaText}），请插入后点击刷新");
+                _favStore.RequestAsyncRefresh(_ =>
+                {
+                    if (_isFavoritesView) PopulateFavoritesFromCache();
+                });
+                return;
+            }
+
             if (entry.IsBuiltInChart)
             {
                 pipeline?.SelectBuiltInTestChart();
@@ -1652,9 +2552,9 @@ namespace PicoFoveatedSR
             }
             else if (entry.IsDirectory)
             {
-                if (entry.FullPath == "PC://Drives")
+                if (entry.FullPath == VirtualDrivesPath)
                     OpenPcDrivesList();
-                else if (entry.FullPath == "MediaStore://Videos")
+                else if (entry.FullPath == VirtualMediaStorePath)
                     OpenMediaStoreAllVideos();
                 else
                     OpenDirectory(entry.FullPath);
@@ -1668,7 +2568,7 @@ namespace PicoFoveatedSR
 
         private void NavigateBackOrClose()
         {
-            if (!_isMediaStoreView && _currentDirectory != "PC://Drives")
+            if (!_isMediaStoreView && !_isFavoritesView && _currentDirectory != VirtualDrivesPath)
             {
                 try
                 {
@@ -1709,11 +2609,17 @@ namespace PicoFoveatedSR
         {
             if (pipeline == null) return;
 
+            bool hasToast = !string.IsNullOrEmpty(_toastText) && Time.unscaledTime < _toastUntilTime;
             bool hasVideo = pipeline.IsPlayingVideo;
             if (playbackTrackRect != null)
-                playbackTrackRect.gameObject.SetActive(hasVideo);
+                playbackTrackRect.gameObject.SetActive(hasVideo && !hasToast);
             if (statusHintText != null)
-                statusHintText.gameObject.SetActive(!hasVideo);
+            {
+                statusHintText.gameObject.SetActive(!hasVideo || hasToast);
+                statusHintText.text = hasToast
+                    ? $"<color={SpatialUISkin.HexAccent}><b>{_toastText}</b></color>"
+                    : "支持列表/宫格切换 · 按名称/时间/大小排序 · 移动硬盘自动重连";
+            }
 
             if (playbackInfoText != null)
             {
@@ -1735,13 +2641,12 @@ namespace PicoFoveatedSR
                 }
             }
 
-            if (hasVideo && _playbackFillGraphic != null)
+            if (hasVideo && _playbackFillBg != null)
             {
                 float progress = pipeline.VideoDuration > 0.01
                     ? Mathf.Clamp01((float)(pipeline.VideoCurrentTime / pipeline.VideoDuration))
                     : 0f;
-                var rt = _playbackFillGraphic.rectTransform;
-                rt.anchorMax = new Vector2(progress, 1f);
+                _playbackFillBg.rectTransform.anchorMax = new Vector2(progress, 1f);
                 if (playbackKnobRect != null)
                 {
                     playbackKnobRect.anchorMin = new Vector2(progress, 0.5f);
@@ -1772,6 +2677,17 @@ namespace PicoFoveatedSR
             if (bytes >= 1024L * 1024L * 1024L) return $"{bytes / (1024.0 * 1024.0 * 1024.0):F2} GB";
             if (bytes >= 1024L * 1024L) return $"{bytes / (1024.0 * 1024.0):F1} MB";
             return $"{bytes / 1024.0:F0} KB";
+        }
+
+        private static string FormatDate(long utcTicks)
+        {
+            if (utcTicks <= 0) return "";
+            try
+            {
+                var dt = new DateTime(utcTicks, DateTimeKind.Utc).ToLocalTime();
+                return dt.ToString("yyyy-MM-dd");
+            }
+            catch { return ""; }
         }
 
         private static string FormatTime(double seconds)

@@ -10,7 +10,7 @@
 
 ## 开箱即用下载（GitHub Releases）
 
-可以直接从 [GitHub Releases](https://github.com/xxr0ss/pico-foveated-video-sr/releases) 下载预编译的 **Lite** 版本（当前最新：[`v0.1.0`](https://github.com/xxr0ss/pico-foveated-video-sr/releases/tag/v0.1.0)）：
+可以直接从 [GitHub Releases](https://github.com/xxr0ss/pico-foveated-video-sr/releases) 下载预编译的 **Lite** 版本（当前最新：[`v0.2.0`](https://github.com/xxr0ss/pico-foveated-video-sr/releases/tag/v0.2.0)）：
 
 | 安装包 | 体积 | 目标平台与环境要求 | 内置模型 |
 | :--- | :--- | :--- | :--- |

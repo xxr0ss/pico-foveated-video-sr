@@ -79,6 +79,18 @@ namespace PicoFoveatedSR
         private Graphic _trackBgGraphic;
 
         private readonly List<InteractiveButtonEntry> _buttons = new List<InteractiveButtonEntry>();
+        private readonly List<Text> _secondaryLabels = new List<Text>();
+        private readonly List<Text> _accentLabels = new List<Text>();
+        private SpatialGlassRect _drawerBg;
+        private SpatialGlassRect _dockBg;
+        private SpatialGlassRect _chipBg;
+        private Image _drawerDividerImg;
+        private Text _drawerHeaderText;
+        private bool _drawerIsPcRtx;
+        private bool _drawerIsLitePackage;
+        private bool _drawerIsAndroidLite;
+        private Text _shortcutNoteText;
+        private Image _drawerThemeIcon;
         private int _hoveredIdx = -1;
 
         private bool _placedOnce;
@@ -111,6 +123,7 @@ namespace PicoFoveatedSR
             if (fileBrowser == null)
                 fileBrowser = FindFirstObjectByType<VideoFileBrowserUI>();
 
+            SpatialUISkin.OnThemeChanged += HandleThemeChanged;
             SpatialUISkin.EnsureCanvasShaderChannels(hudCanvas);
             RebuildSpatialGlassHierarchy();
             CreateHudLaserAndCursor();
@@ -122,8 +135,69 @@ namespace PicoFoveatedSR
 
         private void OnDestroy()
         {
+            SpatialUISkin.OnThemeChanged -= HandleThemeChanged;
             if (_hudLaser != null) Destroy(_hudLaser.gameObject);
             if (_hitCursorDot != null) Destroy(_hitCursorDot);
+        }
+
+        private void HandleThemeChanged()
+        {
+            if (_drawerBg != null) _drawerBg.color = SpatialUISkin.GlassDrawerSurface;
+            if (_dockBg != null) _dockBg.color = SpatialUISkin.GlassDockSurface;
+            if (_chipBg != null) _chipBg.color = SpatialUISkin.GlassChipSurface;
+            if (_drawerDividerImg != null) _drawerDividerImg.color = SpatialUISkin.DividerColor;
+            if (_trackBgGraphic != null) _trackBgGraphic.color = SpatialUISkin.TrackBg;
+            if (_progressFillGraphic != null) _progressFillGraphic.color = SpatialUISkin.TrackFill;
+            if (_knobGraphic != null) _knobGraphic.color = Color.white;
+            if (_chipTitleText != null) _chipTitleText.color = SpatialUISkin.TextPrimary;
+            if (_chipMetaText != null) _chipMetaText.color = SpatialUISkin.TextSecondary;
+            if (timeText != null) timeText.color = SpatialUISkin.TextSecondary;
+            if (_shortcutNoteText != null) _shortcutNoteText.color = SpatialUISkin.TextSecondary;
+            if (_drawerDepthReadout != null) _drawerDepthReadout.color = SpatialUISkin.TextAccent;
+            if (_drawerThemeIcon != null)
+            {
+                _drawerThemeIcon.sprite = SpatialUISkin.IsDarkTheme ? SpatialUIIcons.Moon : SpatialUIIcons.Sun;
+                _drawerThemeIcon.color = SpatialUISkin.TextPrimary;
+            }
+            if (_drawerHeaderText != null)
+            {
+                _drawerHeaderText.color = SpatialUISkin.TextPrimary;
+                _drawerHeaderText.text = BuildDrawerHeaderRichText(_drawerIsPcRtx, _drawerIsLitePackage, _drawerIsAndroidLite);
+            }
+
+            for (int i = 0; i < _secondaryLabels.Count; i++)
+                if (_secondaryLabels[i] != null) _secondaryLabels[i].color = SpatialUISkin.TextSecondary;
+            for (int i = 0; i < _accentLabels.Count; i++)
+                if (_accentLabels[i] != null) _accentLabels[i].color = SpatialUISkin.TextAccent;
+
+            if (_hudLaser != null)
+            {
+                _hudLaser.startColor = SpatialUISkin.LaserStart;
+                _hudLaser.endColor = SpatialUISkin.LaserEnd;
+                if (_hudLaser.material != null) _hudLaser.material.color = SpatialUISkin.LaserEnd;
+            }
+            if (_hitCursorDot != null)
+            {
+                var mr = _hitCursorDot.GetComponent<MeshRenderer>();
+                if (mr != null && mr.material != null) mr.material.color = SpatialUISkin.CursorDot;
+            }
+
+            RefreshButtonStyles();
+            if (pipeline != null) UpdateHudText();
+        }
+
+        private static string BuildDrawerHeaderRichText(bool isPcRtx, bool isLitePackage, bool isAndroidLite)
+        {
+            string muted = SpatialUISkin.HexMuted;
+            if (isPcRtx)
+            {
+                return isLitePackage
+                    ? $"<b>PCVR RTX · TensorRT 10 FP16</b>   <color={muted}>精简分享版 · RealPLKSR 192+EASU 4x & 4x-ClearRealityV1</color>"
+                    : $"<b>PCVR RTX · TensorRT 10 FP16 + 10-bit RTX VSR</b>   <color={muted}>零橘皮人像 · 3槽帧同步防撕裂</color>";
+            }
+            return isAndroidLite
+                ? $"<b>PICO Space Pro · Hexagon HTP v81 NPU</b>   <color={muted}>精简分享版 · ClearRealityV1 4x 超分</color>"
+                : $"<b>Hexagon HTP v81 Turbo NPU</b>   <color={muted}>校准 W8A8 + ARM64 NEON 零拷贝 · 90Hz 眼动注视点</color>";
         }
 
         /// <summary>
@@ -141,6 +215,8 @@ namespace PicoFoveatedSR
                 Destroy(child);
             }
             _buttons.Clear();
+            _secondaryLabels.Clear();
+            _accentLabels.Clear();
 
             bool isPcRtx = RtxNativeSRRunner.IsPcRtxSupportedPlatform();
             bool isAndroidLite = !isPcRtx && QualcommNpuSrRunner.IsLiteAndroidBuild();
@@ -168,7 +244,7 @@ namespace PicoFoveatedSR
             _drawerRect.anchoredPosition = new Vector2(0f, 256f);
             _drawerRect.sizeDelta = new Vector2(1080f, compactDrawer ? 408f : 470f);
 
-            SpatialUISkin.AddGlassCard(drawerObj, SpatialUISkin.GlassDrawerSurface, radiusPx: 36f, borderPx: 1.6f, rimAlpha: 0.46f);
+            _drawerBg = SpatialUISkin.AddGlassCard(drawerObj, SpatialUISkin.GlassDrawerSurface, radiusPx: 36f, borderPx: 1.5f, rimAlpha: 0.36f, topSheen: 0.16f);
             _drawerGroup = drawerObj.AddComponent<CanvasGroup>();
 
             bool isLitePackage = isPcRtx
@@ -176,22 +252,41 @@ namespace PicoFoveatedSR
                 && !RtxNativeSRRunner.HasModelOnDisk(FoveatedSRMode.Rtx_Nomos2_RealPLKSR4x_192)
                 && (pipeline == null || !pipeline.IsRtxVsrAvailable);
 
+            _drawerIsPcRtx = isPcRtx;
+            _drawerIsLitePackage = isLitePackage;
+            _drawerIsAndroidLite = isAndroidLite;
+
             var drawerHeader = CreateText("DrawerTitle", drawerObj.transform, font, 23, TextAnchor.MiddleLeft,
-                isPcRtx
-                    ? (isLitePackage
-                        ? "<b>PCVR RTX · TensorRT 10 FP16</b>   <color=#E6ECF5>精简分享版 · RealPLKSR 192+EASU 4x &amp; 4x-ClearRealityV1</color>"
-                        : "<b>PCVR RTX 5070 Ti · TensorRT 10 FP16 + 10-bit RTX VSR</b>   <color=#E6ECF5>零橘皮人像 · 3槽帧同步防撕裂</color>")
-                    : (isAndroidLite
-                        ? "<b>PICO Space Pro · Hexagon HTP v81 NPU</b>   <color=#E6ECF5>精简分享版 · ClearRealityV1 4x 超分</color>"
-                        : "<b>Hexagon HTP v81 Turbo NPU</b>   <color=#E6ECF5>校准 W8A8 + ARM64 NEON 零拷贝 · 90Hz 眼动注视点</color>"),
+                BuildDrawerHeaderRichText(isPcRtx, isLitePackage, isAndroidLite),
                 SpatialUISkin.TextPrimary);
+            drawerHeader.resizeTextForBestFit = true;
+            drawerHeader.resizeTextMinSize = 15;
+            drawerHeader.resizeTextMaxSize = 23;
+            drawerHeader.verticalOverflow = VerticalWrapMode.Truncate;
+            _drawerHeaderText = drawerHeader;
             var dhRt = drawerHeader.GetComponent<RectTransform>();
             dhRt.anchorMin = new Vector2(0f, 1f); dhRt.anchorMax = new Vector2(1f, 1f);
-            dhRt.pivot = new Vector2(0.5f, 1f);
-            dhRt.anchoredPosition = new Vector2(0f, -14f);
-            dhRt.sizeDelta = new Vector2(-56f, 34f);
+            dhRt.pivot = new Vector2(0f, 1f);
+            dhRt.offsetMin = new Vector2(28f, -48f);
+            dhRt.offsetMax = new Vector2(-196f, -14f);
 
-            // Close drawer pill on top-right
+            // Theme toggle (Sun / Moon icon circle) & Close drawer pill on top-right
+            var drawerThemeEntry = AddCircleButton("DrawerTheme", drawerObj.transform, font, "",
+                new Vector2(898f, -14f), 36f, 18, ButtonStyleKind.Pill,
+                () => SpatialUISkin.ToggleTheme());
+            var themeIconObj = new GameObject("ThemeIcon");
+            themeIconObj.transform.SetParent(drawerThemeEntry.Button.transform, false);
+            var tiRt = themeIconObj.AddComponent<RectTransform>();
+            tiRt.anchorMin = new Vector2(0.5f, 0.5f);
+            tiRt.anchorMax = new Vector2(0.5f, 0.5f);
+            tiRt.pivot = new Vector2(0.5f, 0.5f);
+            tiRt.sizeDelta = new Vector2(21f, 21f);
+            _drawerThemeIcon = themeIconObj.AddComponent<Image>();
+            _drawerThemeIcon.preserveAspect = true;
+            _drawerThemeIcon.raycastTarget = false;
+            _drawerThemeIcon.sprite = SpatialUISkin.IsDarkTheme ? SpatialUIIcons.Moon : SpatialUIIcons.Sun;
+            _drawerThemeIcon.color = SpatialUISkin.TextPrimary;
+
             AddPillButton("DrawerClose", drawerObj.transform, font, "收起 ×",
                 new Vector2(944f, -14f), new Vector2(108f, 36f), 20, ButtonStyleKind.Pill,
                 () => SetDrawerOpen(false));
@@ -281,7 +376,8 @@ namespace PicoFoveatedSR
             var divObj = new GameObject("DrawerDivider");
             divObj.transform.SetParent(drawerObj.transform, false);
             var divImg = divObj.AddComponent<Image>();
-            divImg.color = new Color(1f, 1f, 1f, 0.10f);
+            divImg.color = SpatialUISkin.DividerColor;
+            _drawerDividerImg = divImg;
             var divRt = divObj.GetComponent<RectTransform>();
             divRt.anchorMin = new Vector2(0f, 1f); divRt.anchorMax = new Vector2(1f, 1f);
             divRt.pivot = new Vector2(0.5f, 1f);
@@ -371,6 +467,7 @@ namespace PicoFoveatedSR
                     ? "RTX FP16 零拷贝实时超分 ｜ [右手A] 开关当前模型 ｜ [点空白处] 召唤/收起 ｜ [左扳机] A/B"
                     : "已解锁 1.45× Micro-OLED + 帧同步 ｜ [右手A] 开关当前模型/OFF ｜ [右摇杆] 视野/锐度 ｜ [左扳机] A/B",
                 new Vector2(28f, -344f + extraY), new Vector2(1024f, 40f), 18, SpatialUISkin.TextSecondary, TextAnchor.MiddleLeft);
+            _shortcutNoteText = shortcutNote;
 
             // =================================================================
             // 2. SLIM TOP FLOATING TELEMETRY PILL (Sits gracefully above dock)
@@ -384,7 +481,7 @@ namespace PicoFoveatedSR
             _statusChipRect.anchoredPosition = new Vector2(0f, 194f);
             _statusChipRect.sizeDelta = new Vector2(1040f, 48f);
 
-            SpatialUISkin.AddPill(chipObj, SpatialUISkin.GlassChipSurface, bordered: true);
+            _chipBg = SpatialUISkin.AddPill(chipObj, SpatialUISkin.GlassChipSurface, bordered: true);
 
             _chipTitleText = CreateText("ChipTitle", chipObj.transform, font, 20, TextAnchor.MiddleLeft,
                 "内置测试图", SpatialUISkin.TextPrimary);
@@ -420,7 +517,7 @@ namespace PicoFoveatedSR
             _dockRect.anchoredPosition = new Vector2(0f, 12f);
             _dockRect.sizeDelta = new Vector2(1040f, 170f);
 
-            SpatialUISkin.AddGlassCard(dockObj, SpatialUISkin.GlassDockSurface, radiusPx: 34f, borderPx: 1.6f, rimAlpha: 0.28f);
+            _dockBg = SpatialUISkin.AddGlassCard(dockObj, SpatialUISkin.GlassDockSurface, radiusPx: 34f, borderPx: 1.5f, rimAlpha: 0.34f, topSheen: 0.16f);
 
             // Row 1: Sleek Rounded Pill Progress Track + Time Readout
             var trackObj = new GameObject("DockProgressTrack");
@@ -452,7 +549,7 @@ namespace PicoFoveatedSR
             progressKnobRect.pivot = new Vector2(0.5f, 0.5f);
             progressKnobRect.sizeDelta = new Vector2(22f, 22f);
             progressKnobRect.anchoredPosition = Vector2.zero;
-            _knobGraphic = SpatialUISkin.AddCircle(knobObj, Color.white, bordered: false);
+            _knobGraphic = SpatialUISkin.AddCircle(knobObj, Color.white, bordered: true);
 
             // Editor mouse drag support on track
             var et = trackObj.AddComponent<EventTrigger>();
@@ -486,7 +583,7 @@ namespace PicoFoveatedSR
                 () => pipeline?.SeekBack15());
 
             var playBtn = AddCircleButton("DockBtn_PlayPause", dockObj.transform, font, "<b>暂停</b>",
-                new Vector2(450f, rowY - 6f), 72f, 21, ButtonStyleKind.PrimaryCta,
+                new Vector2(450f, rowY + 6f), 72f, 21, ButtonStyleKind.PrimaryCta,
                 () => pipeline?.TogglePlayPause());
             playPauseButtonLabel = playBtn.Label;
 
@@ -608,7 +705,7 @@ namespace PicoFoveatedSR
             return entry;
         }
 
-        private static Text CreateAnchoredLabel(
+        private Text CreateAnchoredLabel(
             Transform parent, Font font, string content, Vector2 pos, Vector2 size,
             int fontSize, Color color, TextAnchor anchor = TextAnchor.MiddleLeft)
         {
@@ -619,6 +716,8 @@ namespace PicoFoveatedSR
             rt.pivot = new Vector2(0f, 1f);
             rt.anchoredPosition = pos;
             rt.sizeDelta = size;
+            if (color == SpatialUISkin.TextSecondary) _secondaryLabels.Add(txt);
+            else if (color == SpatialUISkin.TextAccent) _accentLabels.Add(txt);
             return txt;
         }
 
@@ -652,9 +751,9 @@ namespace PicoFoveatedSR
             _hudLaser.startWidth = 0.0026f;
             _hudLaser.endWidth = 0.0012f;
             _hudLaser.useWorldSpace = true;
-            _hudLaser.material = XRControllerInput.CreateLaserMaterial(new Color(0.55f, 0.90f, 1.0f, 0.82f));
-            _hudLaser.startColor = new Color(0.55f, 0.90f, 1.0f, 0.82f);
-            _hudLaser.endColor = new Color(0.85f, 0.97f, 1.0f, 0.95f);
+            _hudLaser.material = XRControllerInput.CreateLaserMaterial(SpatialUISkin.LaserStart);
+            _hudLaser.startColor = SpatialUISkin.LaserStart;
+            _hudLaser.endColor = SpatialUISkin.LaserEnd;
             _hudLaser.enabled = false;
             laserObj.SetActive(false);
 
@@ -664,7 +763,7 @@ namespace PicoFoveatedSR
             var col = _hitCursorDot.GetComponent<Collider>();
             if (col != null) Destroy(col);
             var mr = _hitCursorDot.GetComponent<MeshRenderer>();
-            mr.material = XRControllerInput.CreateLaserMaterial(new Color(0.90f, 0.98f, 1.0f, 0.98f));
+            mr.material = XRControllerInput.CreateLaserMaterial(SpatialUISkin.CursorDot);
             mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             mr.receiveShadows = false;
             _hitCursorDot.SetActive(false);
@@ -1050,9 +1149,15 @@ namespace PicoFoveatedSR
                 bool active = entry.IsActiveFunc != null && entry.IsActiveFunc();
                 entry.Bg.color = ResolveButtonColor(entry.Kind, hovered, active);
 
-                if (entry.Kind == ButtonStyleKind.Toggle && entry.Label != null)
+                if (entry.Label != null)
                 {
-                    entry.Label.color = active ? SpatialUISkin.ToggleOnText : SpatialUISkin.TextPrimary;
+                    entry.Label.color = entry.Kind switch
+                    {
+                        ButtonStyleKind.PrimaryCta => SpatialUISkin.PrimaryCtaText,
+                        ButtonStyleKind.Destructive => SpatialUISkin.DestructiveText,
+                        ButtonStyleKind.Toggle => active ? SpatialUISkin.ToggleOnText : SpatialUISkin.TextPrimary,
+                        _ => SpatialUISkin.TextPrimary
+                    };
                 }
             }
         }
@@ -1167,12 +1272,17 @@ namespace PicoFoveatedSR
 
         private void UpdateHudText()
         {
+            string hGood = SpatialUISkin.HexGood;
+            string hWarn = SpatialUISkin.HexWarn;
+            string hErr  = SpatialUISkin.HexError;
+            string hAcc  = SpatialUISkin.HexAccent;
+
             string gazeTag = gazeProvider != null ? gazeProvider.ActiveSource switch
             {
-                GazeSourceType.OpenXREyeGaze => "<color=#66FFAA>眼动已连</color>",
-                GazeSourceType.XREyesData => "<color=#66FFAA>眼动已连</color>",
-                GazeSourceType.EditorMouseSim => "<color=#7AD8FF>模拟眼动</color>",
-                _ => "<color=#FFB86C>头控回落</color>"
+                GazeSourceType.OpenXREyeGaze => $"<color={hGood}>眼动已连</color>",
+                GazeSourceType.XREyesData => $"<color={hGood}>眼动已连</color>",
+                GazeSourceType.EditorMouseSim => $"<color={hAcc}>模拟眼动</color>",
+                _ => $"<color={hWarn}>头控回落</color>"
             } : "未知";
 
             string srShort = pipeline.srMode switch
@@ -1245,31 +1355,31 @@ namespace PicoFoveatedSR
             if (pipeline.IsCurrentModeNpu)
             {
                 if (!string.IsNullOrEmpty(pipeline.NpuError))
-                    aiStat = $" · <color=#FF7070>NPU异常</color>";
+                    aiStat = $" · <color={hErr}>NPU异常</color>";
                 else if (pipeline.NpuIsLoading)
-                    aiStat = $" · <color=#FFD266>HTP v81编译中...</color>";
+                    aiStat = $" · <color={hWarn}>HTP v81编译中...</color>";
                 else if (pipeline.NpuHasOutput)
                 {
                     string syncTag = pipeline.enableFrameSync ? "同步" : "直通";
                     string boostTag = pipeline.npuMicroContrast < 0.12f ? "锐化关"
                         : pipeline.npuMicroContrast < 0.42f ? "自然"
                         : pipeline.npuMicroContrast < 0.78f ? "锐利" : "激进";
-                    aiStat = $" · <color=#66FFAA>NPU {pipeline.NpuUpdateHz:F0}Hz ({pipeline.NpuLastMs:F1}ms · {boostTag} · {syncTag})</color>";
+                    aiStat = $" · <color={hGood}>NPU {pipeline.NpuUpdateHz:F0}Hz ({pipeline.NpuLastMs:F1}ms · {boostTag} · {syncTag})</color>";
                 }
                 else
-                    aiStat = $" · <color=#FFD266>NPU预热中...</color>";
+                    aiStat = $" · <color={hWarn}>NPU预热中...</color>";
             }
             else if (pipeline.IsCurrentModePcRtx)
             {
                 if (!string.IsNullOrEmpty(pipeline.RtxError))
-                    aiStat = $" · <color=#FF7070>RTX异常</color>";
+                    aiStat = $" · <color={hErr}>RTX异常</color>";
                 else if (RtxNativeSRRunner.IsOptical4xPostMode(pipeline.srMode))
                 {
                     int inSz = RtxNativeSRRunner.GetInputSize(pipeline.srMode, pipeline.rtxPatchSize);
                     string syncTag = pipeline.enableFrameSync ? "同步" : "直通";
                     aiStat = pipeline.RtxUpdateHz > 0.5f
-                        ? $" · <color=#66FFAA>{pipeline.RtxUpdateHz:F0}Hz ({pipeline.RtxLastGpuMs:F1}ms · {inSz}→{inSz * 4} · {syncTag})</color>"
-                        : $" · <color=#FFD266>EASU 4x预热中 ({inSz})...</color>";
+                        ? $" · <color={hGood}>{pipeline.RtxUpdateHz:F0}Hz ({pipeline.RtxLastGpuMs:F1}ms · {inSz}→{inSz * 4} · {syncTag})</color>"
+                        : $" · <color={hWarn}>EASU 4x预热中 ({inSz})...</color>";
                 }
                 else if (RtxNativeSRRunner.IsHybridVsr2xMode(pipeline.srMode))
                 {
@@ -1278,12 +1388,12 @@ namespace PicoFoveatedSR
                     {
                         string syncTag = pipeline.enableFrameSync ? "同步" : "直通";
                         aiStat = pipeline.RtxUpdateHz > 0.5f
-                            ? $" · <color=#66FFAA>{pipeline.RtxUpdateHz:F0}Hz ({pipeline.RtxLastGpuMs:F1}ms · {inSz}→{inSz * 4} · {syncTag})</color>"
-                            : $" · <color=#FFD266>VSR预热中 ({inSz})...</color>";
+                            ? $" · <color={hGood}>{pipeline.RtxUpdateHz:F0}Hz ({pipeline.RtxLastGpuMs:F1}ms · {inSz}→{inSz * 4} · {syncTag})</color>"
+                            : $" · <color={hWarn}>VSR预热中 ({inSz})...</color>";
                     }
                     else
                     {
-                        aiStat = $" · <color=#88FF88>{pipeline.RtxLastGpuMs:F1}ms ({inSz}→{inSz * 4} · 0延迟)</color>";
+                        aiStat = $" · <color={hGood}>{pipeline.RtxLastGpuMs:F1}ms ({inSz}→{inSz * 4} · 0延迟)</color>";
                     }
                 }
                 else if (RtxNativeSRRunner.IsTrtRealPlksr4xMode(pipeline.srMode))
@@ -1291,20 +1401,20 @@ namespace PicoFoveatedSR
                     int inSz = RtxNativeSRRunner.GetInputSize(pipeline.srMode, pipeline.rtxPatchSize);
                     string syncTag = pipeline.enableFrameSync ? "同步" : "直通";
                     aiStat = pipeline.RtxUpdateHz > 0.5f
-                        ? $" · <color=#66FFAA>TRT 4× {pipeline.RtxUpdateHz:F0}Hz ({pipeline.RtxLastGpuMs:F1}ms · {inSz}→{inSz * 4} · {syncTag})</color>"
-                        : $" · <color=#FFD266>TRT 4× 引擎预热中 ({inSz}→{inSz * 4})...</color>";
+                        ? $" · <color={hGood}>TRT 4× {pipeline.RtxUpdateHz:F0}Hz ({pipeline.RtxLastGpuMs:F1}ms · {inSz}→{inSz * 4} · {syncTag})</color>"
+                        : $" · <color={hWarn}>TRT 4× 引擎预热中 ({inSz}→{inSz * 4})...</color>";
                 }
                 else if (RtxNativeSRRunner.IsTrtRealPlksr2xMode(pipeline.srMode))
                 {
                     string syncTag = pipeline.enableFrameSync ? "同步" : "直通";
                     aiStat = pipeline.RtxUpdateHz > 0.5f
-                        ? $" · <color=#66FFAA>TRT 2× {pipeline.RtxUpdateHz:F0}Hz ({pipeline.RtxLastGpuMs:F1}ms · 256→512 · {syncTag})</color>"
-                        : $" · <color=#FFD266>TRT 2× 引擎预热中 (256→512)...</color>";
+                        ? $" · <color={hGood}>TRT 2× {pipeline.RtxUpdateHz:F0}Hz ({pipeline.RtxLastGpuMs:F1}ms · 256→512 · {syncTag})</color>"
+                        : $" · <color={hWarn}>TRT 2× 引擎预热中 (256→512)...</color>";
                 }
                 else if (RtxNativeSRRunner.IsTrt2xMode(pipeline.srMode))
                 {
                     int inSz = RtxNativeSRRunner.GetTrt2xInputSize(pipeline.srMode);
-                    aiStat = $" · <color=#88FF88>TRT 2× {pipeline.RtxLastGpuMs:F1}ms ({inSz}→{inSz * 2} · 同步 0 延迟)</color>";
+                    aiStat = $" · <color={hGood}>TRT 2× {pipeline.RtxLastGpuMs:F1}ms ({inSz}→{inSz * 2} · 同步 0 延迟)</color>";
                 }
                 else if (pipeline.IsCurrentModeRtxTrt)
                 {
@@ -1312,37 +1422,37 @@ namespace PicoFoveatedSR
                     int sc = RtxNativeSRRunner.GetOutputScale(pipeline.srMode);
                     string syncTag = pipeline.enableFrameSync ? "同步" : "直通";
                     aiStat = pipeline.RtxUpdateHz > 0.5f
-                        ? $" · <color=#66FFAA>TRT {pipeline.RtxUpdateHz:F0}Hz ({pipeline.RtxLastGpuMs:F1}ms · {inSz}→{inSz * sc} · {syncTag})</color>"
-                        : $" · <color=#FFD266>TRT 引擎预热中 ({inSz}→{inSz * sc})...</color>";
+                        ? $" · <color={hGood}>TRT {pipeline.RtxUpdateHz:F0}Hz ({pipeline.RtxLastGpuMs:F1}ms · {inSz}→{inSz * sc} · {syncTag})</color>"
+                        : $" · <color={hWarn}>TRT 引擎预热中 ({inSz}→{inSz * sc})...</color>";
                 }
                 else if (pipeline.IsCurrentModeRtxDiffusion)
                 {
                     int res = RtxNativeSRRunner.GetDiffusionResolution(pipeline.srMode);
                     string syncTag = pipeline.enableFrameSync ? "同步" : "直通";
                     aiStat = pipeline.RtxUpdateHz > 0.5f
-                        ? $" · <color=#66FFAA>RTX 扩散 {pipeline.RtxUpdateHz:F0}Hz ({pipeline.RtxLastGpuMs:F1}ms · {res}² · {syncTag})</color>"
-                        : $" · <color=#FFD266>RTX 扩散预热中 ({res}²)...</color>";
+                        ? $" · <color={hGood}>RTX 扩散 {pipeline.RtxUpdateHz:F0}Hz ({pipeline.RtxLastGpuMs:F1}ms · {res}² · {syncTag})</color>"
+                        : $" · <color={hWarn}>RTX 扩散预热中 ({res}²)...</color>";
                 }
                 else
                 {
                     int inSz = pipeline.rtxPatchSize;
-                    aiStat = $" · <color=#88FF88>RTX {pipeline.RtxLastGpuMs:F1}ms ({inSz}→{inSz * 4})</color>";
+                    aiStat = $" · <color={hGood}>RTX {pipeline.RtxLastGpuMs:F1}ms ({inSz}→{inSz * 4})</color>";
                 }
             }
             else if (pipeline.IsCurrentModeArtCNN)
             {
                 int inSz = pipeline.ActiveInputPatchSize;
                 int outSz = inSz * pipeline.ActiveUpscaleFactor;
-                aiStat = $" · <color=#88FF88>实时 {inSz}→{outSz}</color>";
+                aiStat = $" · <color={hGood}>实时 {inSz}→{outSz}</color>";
             }
             else if (pipeline.IsCurrentModeNeural)
             {
                 if (!string.IsNullOrEmpty(pipeline.NeuralError))
-                    aiStat = $" · <color=#FF7070>AI异常</color>";
+                    aiStat = $" · <color={hErr}>AI异常</color>";
                 else if (pipeline.NeuralHasOutput)
-                    aiStat = $" · <color=#88FF88>AI {pipeline.NeuralUpdateHz:F1}Hz</color>";
+                    aiStat = $" · <color={hGood}>AI {pipeline.NeuralUpdateHz:F1}Hz</color>";
                 else
-                    aiStat = $" · <color=#FFD266>AI {pipeline.NeuralProgress01 * 100f:F0}%</color>";
+                    aiStat = $" · <color={hWarn}>AI {pipeline.NeuralProgress01 * 100f:F0}%</color>";
             }
 
             if (_chipTitleText != null)
@@ -1355,7 +1465,7 @@ namespace PicoFoveatedSR
             if (_chipMetaText != null)
             {
                 _chipMetaText.text =
-                    $"<color=#4DF0FF><b>{srShort}</b></color>{aiStat}  ·  <b>{pipeline.SmoothedFps:F0} FPS</b>  ·  {gazeTag}";
+                    $"<color={hAcc}><b>{srShort}</b></color>{aiStat}  ·  <b>{pipeline.SmoothedFps:F0} FPS</b>  ·  {gazeTag}";
             }
         }
 

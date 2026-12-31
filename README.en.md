@@ -10,7 +10,7 @@ Instead of wasting compute upscaling an entire 8K panorama, this project reads r
 
 ## Prebuilt Releases (Ready to Use)
 
-Download prebuilt Lite packages directly from [GitHub Releases](https://github.com/xxr0ss/pico-foveated-video-sr/releases) (latest: [`v0.1.0`](https://github.com/xxr0ss/pico-foveated-video-sr/releases/tag/v0.1.0)):
+Download prebuilt Lite packages directly from [GitHub Releases](https://github.com/xxr0ss/pico-foveated-video-sr/releases) (latest: [`v0.2.0`](https://github.com/xxr0ss/pico-foveated-video-sr/releases/tag/v0.2.0)):
 
 | Package | Size | Target Platform & Requirements | Bundled Models |
 | :--- | :--- | :--- | :--- |

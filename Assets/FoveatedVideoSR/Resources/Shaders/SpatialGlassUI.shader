@@ -4,6 +4,8 @@ Shader "PicoFoveatedSR/SpatialGlassUI"
     {
         [PerRendererData] _MainTex ("Sprite Texture", 2D) = "white" {}
         _Color ("Tint", Color) = (1,1,1,1)
+        _RimColor ("Rim Color", Color) = (0.08, 0.14, 0.24, 1.0)
+        _SheenColor ("Sheen Color", Color) = (1.0, 1.0, 1.0, 1.0)
         _StencilComp ("Stencil Comparison", Float) = 8
         _Stencil ("Stencil ID", Float) = 0
         _StencilOp ("Stencil Operation", Float) = 0
@@ -74,6 +76,8 @@ Shader "PicoFoveatedSR/SpatialGlassUI"
             };
 
             float4 _Color;
+            float4 _RimColor;
+            float4 _SheenColor;
 
             Varyings Vert(Attributes input)
             {
@@ -116,43 +120,42 @@ Shader "PicoFoveatedSR/SpatialGlassUI"
                 if (fillMask <= 0.001)
                     discard;
 
-                // Diagonal optical refraction sheen (top-left warm-luminous highlight -> bottom-right soft mist)
-                // Authentic Apple visionOS / PICO OS 6 Liquid Frosted Glass feel!
+                // Subtle diagonal optical sheen (top-left warm-luminous highlight -> bottom-right calm mist)
                 float nx = saturate(p.x / max(size.x, 1.0) + 0.5);
                 float ny = saturate(p.y / max(size.y, 1.0) + 0.5);
                 float diag = saturate(ny * 0.72 + (1.0 - nx) * 0.28);
 
-                float3 sheenTint = float3(1.0, 1.0, 1.0);
-                float3 fillCol = lerp(input.color.rgb, sheenTint, diag * topSheen * 0.42);
+                float3 sheenCol = _SheenColor.rgb;
+                float sheenStrength = diag * topSheen * 0.28 * _SheenColor.a;
+                float3 fillCol = lerp(input.color.rgb, sheenCol, sheenStrength);
                 float fillAlpha = input.color.a * fillMask;
 
-                // Crisp top-left light-catching specular glass bezel rim
-                float rimContribution = 0.0;
+                // Crisp hairline rim bezel (cool slate on Light porcelain glass, luminous white on Dark glass)
+                float rimA = 0.0;
                 if (borderW > 0.05 && rimAlpha > 0.001)
                 {
                     float rimCenter = -borderW * 0.5;
                     float rimDist = abs(sdf - rimCenter);
-                    float rimBand = 1.0 - smoothstep(borderW * 0.5 - aa * 0.55, borderW * 0.5 + aa * 0.55, rimDist);
-                    float specAngle = lerp(0.32, 1.38, diag);
-                    // Scale rim cleanly with CanvasGroup alpha so fades stay spotless
-                    float groupVis = saturate(input.color.a * 3.5);
-                    rimContribution = rimBand * rimAlpha * specAngle * fillMask * groupVis;
+                    float rimBand = 1.0 - smoothstep(borderW * 0.5 - aa * 0.50, borderW * 0.5 + aa * 0.50, rimDist);
+                    float specAngle = lerp(0.75, 1.18, diag);
+                    float groupVis = saturate(input.color.a * 4.0);
+                    rimA = saturate(rimBand * rimAlpha * _RimColor.a * specAngle * fillMask * groupVis);
                 }
 
-                // Soft luminous inner glass bevel along top-left perimeter
-                float innerHighlight = 0.0;
+                // Soft luminous inner bevel strictly when sheen is enabled
+                float innerHL = 0.0;
                 if (topSheen > 0.02)
                 {
-                    float topEdge = smoothstep(0.55, 1.0, diag) * smoothstep(-14.0, -0.5, sdf);
-                    innerHighlight = topEdge * topSheen * 0.42 * fillMask * saturate(input.color.a * 2.2);
+                    float topEdge = smoothstep(0.60, 1.0, diag) * smoothstep(-10.0, -0.5, sdf);
+                    innerHL = topEdge * topSheen * 0.16 * _SheenColor.a * fillMask * saturate(input.color.a * 2.5);
                 }
 
-                float3 rimColor = float3(1.0, 1.0, 1.0);
-                float finalAlpha = saturate(fillAlpha + rimContribution * (1.0 - fillAlpha * 0.35));
-                float rimWeight = saturate((rimContribution + innerHighlight) / max(finalAlpha, 0.001));
-                float3 finalCol = lerp(fillCol, rimColor, rimWeight);
+                // Standard source-over blend of rim over fill (safe for both light and dark rims!)
+                float3 baseCol = lerp(fillCol, sheenCol, saturate(innerHL));
+                float outAlpha = rimA + fillAlpha * (1.0 - rimA);
+                float3 outCol = (_RimColor.rgb * rimA + baseCol * fillAlpha * (1.0 - rimA)) / max(outAlpha, 0.0001);
 
-                return half4(finalCol, finalAlpha);
+                return half4(outCol, saturate(outAlpha));
             }
             ENDHLSL
         }
